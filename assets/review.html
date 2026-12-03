@@ -1,0 +1,416 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>分谱审阅</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#25322d;background:#e8e7dd;--paper:#fafaf4;--line:#dbded1;--green:#245e49;--muted:#5c6960}
+*{box-sizing:border-box}
+body{margin:0}
+[hidden]{display:none!important}
+button,input,textarea,select{font:inherit}
+button,select,input,textarea{border:1px solid #ccd4c8;border-radius:7px;color:#23372d;background:white;padding:7px 10px}
+button{cursor:pointer;white-space:nowrap}
+button:hover:enabled{background:#edf3ec}
+button:disabled{opacity:.45;cursor:default}
+button.primary{color:white;background:var(--green);border-color:var(--green)}
+button.primary:hover:enabled{background:#164a37}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #3d8a69;outline-offset:1px}
+button[aria-pressed=true]{background:#dcf0df;border-color:#589777}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#1b3128;color:#f8faf6;padding:12px 18px}
+header h1{margin:0;font-size:19px;overflow-wrap:anywhere}
+.head-actions,.controls,.nav,.row,.page-nav{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.head-actions button{font-size:13px}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);height:calc(100vh - 60px);min-height:350px}
+.compare{display:flex;flex-direction:column;min-width:0;min-height:0}
+.controls{background:var(--paper);border-bottom:1px solid var(--line);padding:8px 12px;font-size:13px}
+#part{max-width:245px}
+#bar{width:67px}
+.nav{margin-right:auto}
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:1px;flex:1;min-height:0;background:#cdd0c5}
+.pane{min-width:0;min-height:0;display:flex;flex-direction:column;background:#e3e3d9}
+.pane-head{display:flex;justify-content:space-between;gap:4px;align-items:center;padding:6px 11px;background:#f4f4ec;border-bottom:1px solid var(--line)}
+h2{margin:0;font-size:14px}
+.page-nav{font-size:12px;color:var(--muted)}
+.page-nav button{padding:3px 8px}
+.view{overflow:auto;flex:1;min-height:0;padding:9px}
+.paper{position:relative;min-width:100%;background:white;box-shadow:0 2px 9px #28352622}
+.paper img{display:block;width:100%;user-select:none;pointer-events:none}
+.layer{position:absolute;inset:0}
+.layer.armed{cursor:crosshair;touch-action:none}
+.rect{position:absolute;pointer-events:none;border:1px solid #2d7656;background:#83cea333}
+.rect.issue{border-color:#a26824;background:#f2ba6d4f}
+.rect.active{outline:2px solid #975520}
+aside{border-left:1px solid var(--line);background:var(--paper);min-height:0;display:flex;flex-direction:column}
+.aside-head{padding:12px;display:flex;align-items:center;gap:6px;justify-content:space-between;border-bottom:1px solid var(--line)}
+#issues{overflow:auto;min-height:0;padding:8px}
+.card{background:white;border:1px solid var(--line);border-radius:8px;margin-bottom:7px;padding:9px}
+.card.active{border-color:#a9774e;background:#fff9f1}
+.card p{font-size:13px;line-height:1.5;overflow-wrap:anywhere;margin:7px 0}
+.card .jump{font-weight:650;color:var(--green);border:none;background:transparent;padding:2px 0;white-space:normal;text-align:left}
+.card .actions{display:flex;gap:5px;flex-wrap:wrap}
+.card .actions button{font-size:11px;padding:4px 6px}
+.small{font-size:12px;color:var(--muted)}
+#hint{padding:7px 12px;font-size:12px;color:#5d3d1d;background:#f9edd9}
+dialog{border:1px solid var(--line);border-radius:10px;width:min(480px,95vw);padding:17px;box-shadow:0 10px 28px #1b31284d}
+dialog::backdrop{background:#243b316b}
+.dialog-title{display:flex;justify-content:space-between;align-items:center}
+.dialog-title h2{font-size:18px}
+dialog form label{display:flex;flex-direction:column;gap:5px;flex:1;margin:10px 0;font-size:13px}
+dialog textarea{resize:vertical}
+dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
+#toast{position:fixed;bottom:16px;right:16px;background:#234536;color:white;border-radius:7px;padding:9px 13px;font-size:13px;max-width:85vw;z-index:2}
+@media(max-width:760px){
+  main{height:auto;grid-template-columns:1fr}
+  .panes{height:58vh}
+  aside{min-height:180px;border-left:0;border-top:1px solid var(--line)}
+  header{padding:8px;flex-wrap:wrap}
+  .head-actions button{padding:5px 7px}
+  .view{padding:4px}
+}
+</style>
+<header>
+ <h1 id="title">分谱审阅</h1>
+ <div class="head-actions"><button id="import">导入旧标注</button><input type="file" id="import-file" accept=".json" hidden><button id="export" class="primary">导出意见</button></div>
+</header>
+<main id="workspace" hidden>
+ <section class="compare">
+  <div class="controls">
+   <select id="part" aria-label="分谱"></select><strong id="single" hidden></strong>
+   <div class="nav">
+    <button id="prev" aria-label="上一小节">←</button><label for="bar">小节</label><input id="bar" type="number" min="1" value="1">
+    <span id="total" class="small"></span><button id="next" aria-label="下一小节">→</button>
+   </div>
+   <div class="row">
+    <button id="smaller" aria-label="缩小">−</button><button id="larger" aria-label="放大">＋</button>
+    <button id="anchor" aria-pressed="false">校准原谱</button><button id="draw" aria-pressed="false">圈选标注</button>
+   </div>
+  </div>
+  <div id="hint" hidden></div>
+  <div class="panes">
+   <section class="pane">
+    <div class="pane-head"><h2>原 PDF</h2><div class="page-nav"><button data-side="source" data-delta="-1" aria-label="原谱上一页">‹</button><span id="source-label"></span><button data-side="source" data-delta="1" aria-label="原谱下一页">›</button></div></div>
+    <div class="view" id="source-view"><div class="paper" id="source-paper"><img id="source-image" alt="原谱页" draggable="false"><div class="layer" id="source-layer"></div></div></div>
+   </section>
+   <section class="pane">
+    <div class="pane-head"><h2>MuseScore 谱面</h2><div class="page-nav"><button data-side="score" data-delta="-1" aria-label="工程谱上一页">‹</button><span id="score-label"></span><button data-side="score" data-delta="1" aria-label="工程谱下一页">›</button></div></div>
+    <div class="view" id="score-view"><div class="paper" id="score-paper"><img id="score-image" alt="工程谱面" draggable="false"><div class="layer" id="score-layer"></div></div></div>
+   </section>
+  </div>
+ </section>
+ <aside>
+  <div class="aside-head"><h2 id="issues-heading">标注</h2><button id="new" type="button">＋ 添加意见</button></div>
+  <div id="issues"></div>
+ </aside>
+</main>
+<p id="empty" hidden>用 AI 先生成审阅 HTML，再打开生成的文件。</p>
+<dialog id="dialog">
+ <form id="mark-form">
+  <div class="dialog-title"><h2 id="dialog-title">添加意见</h2><button type="button" id="cancel" aria-label="关闭">×</button></div>
+  <div class="row">
+   <label for="mark-bar">小节 <input type="number" id="mark-bar" min="1" placeholder="可留空"></label>
+   <label for="beat">拍点 <input id="beat" maxlength="40" placeholder="如第 2 拍"></label>
+  </div>
+  <label for="detail">哪里不对 <textarea id="detail" rows="4" maxlength="1500" required placeholder="例如，第 9 小节倚音需要一个升号"></textarea></label>
+  <div class="save"><button class="primary" type="submit">保存意见</button></div>
+ </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script type="application/json" id="project">SCORE_REVIEW_DATA_PLACEHOLDER</script>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let project;
+try { project = JSON.parse($("project").textContent); } catch { project = null; }
+if (project?.schema === "part-score-review/project@1" && project.parts.length) start(project);
+else $("empty").hidden = false;
+function start(project) {
+  const sides = ["source","score"];
+  const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
+                 active:null,draft:null,drag:null};
+  const store = "part-score-review:" + project.parts.map(p=>p.id+p.scoreSha256).join(":");
+  let marks = {}, anchors = {}, timer;
+  try {
+    const last = JSON.parse(localStorage.getItem(store));
+    if (last) { marks=last.marks; anchors=last.anchors; }
+  } catch {}
+  const part = () => project.parts[state.part];
+  const here = () => marks[part().id] || [];
+  const sourceLabel = side => side==="source" ? "原 PDF" : "MuseScore";
+  const status = issue => issue.verified === part().scoreSha256 ? "已确认" :
+                        issue.scoreSha256 === part().scoreSha256 ? "待修改" : "待复验";
+  function persist() {
+    try {localStorage.setItem(store,JSON.stringify({marks,anchors}));} catch {}
+  }
+  function notify(text) {
+    $("toast").textContent=text;$("toast").hidden=false;
+    clearTimeout(timer);timer=setTimeout(()=>{$("toast").hidden=true;},2500);
+  }
+  function ref(side,measure) {
+    if(side==="source" && anchors[part().id]?.[measure])return anchors[part().id][measure];
+    return part()[side].boxes.find(item=>item.start<=measure && measure<=item.end);
+  }
+  function selectBox(rect, css="") {
+    const node=document.createElement("div");
+    node.className="rect "+css;
+    ["left","top","width","height"].forEach((name,i)=>{node.style[name]=100*rect[i]+"%";});
+    return node;
+  }
+  function pane(side) {
+    const p=part(), current=state.pages[side], pages=p[side].pages, page=pages[current];
+    const paper=$(side+"-paper"), image=$(side+"-image"), layer=$(side+"-layer");
+    paper.style.width=state.zoom+"%";
+    image.style.aspectRatio=page.width+"/"+page.height;
+    if(image.getAttribute("src")!==page.image)image.src=page.image;
+    $(side+"-label").textContent=(1+current)+" / "+pages.length;
+    document.querySelectorAll('[data-side="'+side+'"]').forEach(b=>{
+      const next=current+Number(b.dataset.delta);
+      b.disabled=next<0||next>=pages.length;
+    });
+    layer.classList.toggle("armed",state.mode==="draw"||state.mode==="anchor"&&side==="source");
+    if(state.drag?.side===side)return;
+    layer.replaceChildren();
+    const match=ref(side,state.bar);
+    if(match?.page===current)layer.append(selectBox(match.rect));
+    for(const issue of here()) {
+      if(issue.side===side && issue.page===current && issue.rect &&
+         (side==="source"||issue.scoreSha256===p.scoreSha256))
+        layer.append(selectBox(issue.rect,"issue"+(issue.id===state.active?" active":"")));
+    }
+  }
+  function markerButton(text,action,css="") {
+    const node=document.createElement("button");
+    node.type="button";node.textContent=text;node.onclick=action;node.className=css;
+    return node;
+  }
+  function showIssues() {
+    $("issues").replaceChildren();
+    $("issues-heading").textContent="标注"+(here().length?" · "+here().length:"");
+    for(const issue of here()) {
+      const card=document.createElement("article");
+      card.className="card"+(issue.id===state.active?" active":"");
+      const where=issue.measure?"第 "+issue.measure+" 小节":"未标小节";
+      card.append(markerButton(where+" "+(issue.beat||""),()=>locate(issue),"jump"));
+      const meta=document.createElement("div");meta.className="small";
+      meta.textContent=status(issue)+" · "+sourceLabel(issue.side)+" "+(issue.page+1)+" 页";
+      card.append(meta);
+      const description=document.createElement("p");description.textContent=issue.detail;
+      card.append(description);
+      const actions=document.createElement("div");actions.className="actions";
+      actions.append(markerButton("编辑",()=>edit(issue)));
+      actions.append(markerButton(issue.verified===part().scoreSha256?"撤销确认":"确认已修",()=>{
+        issue.verified=issue.verified===part().scoreSha256?null:part().scoreSha256;
+        persist();showIssues();
+      }));
+      actions.append(markerButton("删除",()=>{
+        if(!confirm("删除这条意见？"))return;
+        marks[part().id]=here().filter(x=>x.id!==issue.id);
+        persist();render();
+      }));
+      card.append(actions);$("issues").append(card);
+    }
+  }
+  function render() {
+    const p=part();
+    $("bar").value=state.bar;$("bar").max=p.measureCount;
+    $("total").textContent="/ "+p.measureCount;
+    $("prev").disabled=state.bar<=1;$("next").disabled=state.bar>=p.measureCount;
+    for(const mode of ["anchor","draw"])$(mode).setAttribute("aria-pressed",String(state.mode===mode));
+    $("hint").hidden=!state.mode;
+    $("hint").textContent=state.mode==="anchor"?"选好小节号和原 PDF 页，再框住对应小节。":"在任一侧拖出选区，填写意见。";
+    for(const side of sides)pane(side);
+    showIssues();
+  }
+  function scroll(side,rect) {
+    requestAnimationFrame(()=>{
+      const viewer=$(side+"-view"), paper=$(side+"-paper");
+      viewer.scrollTo({left:rect[0]*paper.clientWidth-viewer.clientWidth/3,
+                       top:rect[1]*paper.clientHeight-55});
+    });
+  }
+  function go(bar) {
+    state.bar=Math.max(1,Math.min(part().measureCount,Math.trunc(Number(bar))||1));
+    for(const side of sides) {
+      const match=ref(side,state.bar);
+      if(match)state.pages[side]=match.page;
+    }
+    render();
+    for(const side of sides) {
+      const match=ref(side,state.bar);
+      if(match)scroll(side,match.rect);
+    }
+  }
+  function locate(issue) {
+    state.active=issue.id;
+    if(issue.measure)go(issue.measure);
+    if(issue.side==="source" || issue.scoreSha256===part().scoreSha256) {
+      if(!issue.rect && issue.measure && ref(issue.side,issue.measure))return;
+      state.pages[issue.side]=issue.page;
+      render();
+      if(issue.rect)scroll(issue.side,issue.rect);
+    } else if(!issue.measure)notify("这条意见来自旧工程，先按描述查找或打开旧审阅页。");
+  }
+  function hit(side,x,y) {
+    return [...(side==="source"?Object.values(anchors[part().id]||{}):[]),...part()[side].boxes]
+      .find(box=>{
+        const [a,b,w,h]=box.rect;
+        return box.page===state.pages[side] && a<=x && x<=a+w && b<=y && y<=b+h;
+      });
+  }
+  function edit(issue=null, capture=null) {
+    state.draft={issue,capture};
+    $("dialog-title").textContent=issue?"编辑意见":"添加意见";
+    $("mark-bar").max=part().measureCount;
+    $("mark-bar").value=issue?.measure || capture?.measure || (capture ? "" : state.bar);
+    $("beat").value=issue?.beat||"";
+    $("detail").value=issue?.detail||"";
+    $("dialog").showModal();
+    $("detail").focus();
+  }
+  function coordinate(event,layer) {
+    const box=layer.getBoundingClientRect();
+    return [Math.min(.9999,Math.max(0,(event.clientX-box.left)/box.width)),
+            Math.min(.9999,Math.max(0,(event.clientY-box.top)/box.height))];
+  }
+  const between=(a,b)=>[Math.min(a[0],b[0]),Math.min(a[1],b[1]),Math.abs(a[0]-b[0]),Math.abs(a[1]-b[1])];
+  for(const side of sides) {
+    const layer=$(side+"-layer");
+    layer.onpointerdown=event=>{
+      if(event.button!==0)return;
+      const a=coordinate(event,layer);
+      if(!state.mode) {const match=hit(side,...a);if(match)go(match.start);return;}
+      if(state.mode==="anchor"&&side!=="source")return;
+      const overlay=selectBox([a[0],a[1],.001,.001],"issue");
+      layer.append(overlay);
+      layer.setPointerCapture(event.pointerId);
+      state.drag={side,a,overlay};
+      event.preventDefault();
+    };
+    layer.onpointermove=event=>{
+      if(state.drag?.side!==side)return;
+      const rect=between(state.drag.a,coordinate(event,layer));
+      const frame=state.drag.overlay;
+      ["left","top","width","height"].forEach((name,i)=>{frame.style[name]=100*rect[i]+"%";});
+    };
+    layer.onpointercancel=()=>{state.drag=null;pane(side);};
+    layer.onpointerup=event=>{
+      if(state.drag?.side!==side)return;
+      const rect=between(state.drag.a,coordinate(event,layer));
+      state.drag=null;pane(side);
+      if(rect[2]<.004 || rect[3]<.004){notify("拖动鼠标或手指框出一块谱面。");return;}
+      const page=state.pages[side];
+      if(state.mode==="anchor") {
+        anchors[part().id]??={};
+        anchors[part().id][state.bar]={page,rect,start:state.bar,end:state.bar};
+        state.mode=null;persist();go(state.bar);return;
+      }
+      const match=hit(side,rect[0]+rect[2]/2,rect[1]+rect[3]/2);
+      const measure=match ? (match.start<=state.bar&&state.bar<=match.end?state.bar:match.start) : null;
+      edit(null,{side,page,rect,measure});
+    };
+  }
+  function download() {
+    const result={schema:"part-score-review/notes@1",title:project.title,
+      parts:project.parts.flatMap(p=>{
+        const issues=marks[p.id]||[], map=anchors[p.id]||{};
+        if(!issues.length&&!Object.keys(map).length)return [];
+        const {id,name,sourceFile,scoreFile,sourceSha256,scoreSha256}=p;
+        return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,anchors:map,
+                 issues:issues.map(i=>({...i,state:i.verified===scoreSha256?"done":i.scoreSha256===scoreSha256?"open":"recheck"}))}];
+      })};
+    if(!result.parts.length){notify("暂无可导出的意见或小节校准。");return;}
+    const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));
+    const link=document.createElement("a");
+    link.href=url;link.download=(project.title||"分谱审阅").slice(0,80)+"-审阅意见.json";
+    link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  function rectangular(r) {
+    return Array.isArray(r)&&r.length===4&&r.every(Number.isFinite)&&r[0]>=0&&r[1]>=0&&
+           r[2]>0&&r[3]>0&&r[0]+r[2]<=1.001&&r[1]+r[3]<=1.001;
+  }
+  async function importNotes(file) {
+    const imported=JSON.parse(await file.text());
+    if(imported.schema!=="part-score-review/notes@1" || !Array.isArray(imported.parts))throw new Error("请选择此工具导出的审阅意见 JSON。");
+    let found=0;
+    for(const group of imported.parts) {
+      const p=project.parts.find(x=>x.id===group.id&&x.sourceSha256===group.sourceSha256);
+      if(!p)continue;
+      found++;
+      marks[p.id]??=[];anchors[p.id]??={};
+      for(const note of group.issues||[]) {
+        if(typeof note.id!=="string"||typeof note.detail!=="string"||!sides.includes(note.side)||
+           !Number.isInteger(note.page)||note.page<0||typeof note.scoreSha256!=="string"||
+           note.rect!==null&&!rectangular(note.rect)||note.side==="source"&&note.page>=p.source.pages.length||
+           note.side==="score"&&note.scoreSha256===p.scoreSha256&&note.page>=p.score.pages.length)continue;
+        if(marks[p.id].some(i=>i.id===note.id))continue;
+        marks[p.id].push({id:note.id,detail:note.detail.slice(0,1500),side:note.side,page:note.page,rect:note.rect,
+          measure:Number.isInteger(note.measure)&&note.measure>=1&&note.measure<=p.measureCount?note.measure:null,
+          beat:typeof note.beat==="string"?note.beat.slice(0,40):"",scoreSha256:note.scoreSha256,
+          verified:typeof note.verified==="string"?note.verified:null});
+      }
+      for(const [bar,box] of Object.entries(group.anchors||{})) {
+        const n=Number(bar);
+        if(box&&Number.isInteger(n)&&n>0&&n<=p.measureCount&&Number.isInteger(box.page)&&box.page>=0&&
+           box.page<p.source.pages.length&&rectangular(box.rect))
+          anchors[p.id][n]={start:n,end:n,page:box.page,rect:box.rect};
+      }
+    }
+    if(!found)throw new Error("意见没有匹配到这份原稿，请打开对应的审阅页。");
+    persist();go(state.bar);notify("已导入标注。");
+  }
+  $("mark-form").onsubmit=event=>{
+    event.preventDefault();
+    const detail=$("detail").value.trim();
+    if(!detail)return;
+    const {issue,capture}=state.draft;
+    const payload={measure:Number($("mark-bar").value)||null,beat:$("beat").value.trim(),detail};
+    if(issue)Object.assign(issue,payload,{verified:null});
+    else {
+      marks[part().id]??=[];
+      const page=capture?.page??ref("score",payload.measure)?.page??state.pages.score;
+      marks[part().id].push({...payload,side:capture?.side||"score",page,
+        rect:capture?.rect||null,scoreSha256:part().scoreSha256,verified:null,
+        id:globalThis.crypto?.randomUUID?.()||String(Date.now())+Math.random().toString().slice(2)});
+    }
+    persist();state.mode=null;$("dialog").close();render();
+  };
+  $("cancel").onclick=()=>$("dialog").close();
+  $("new").onclick=()=>edit();
+  $("export").onclick=download;
+  $("import").onclick=()=>$("import-file").click();
+  $("import-file").onchange=async event=>{
+    try {if(event.target.files.length)await importNotes(event.target.files[0]);}
+    catch(error){notify(error.message);}
+    finally{event.target.value="";}
+  };
+  for(const element of document.querySelectorAll("[data-side]"))element.onclick=()=>{
+    const side=element.dataset.side;
+    state.pages[side]+=Number(element.dataset.delta);$(side+"-view").scrollTo(0,0);pane(side);
+  };
+  for(const name of ["anchor","draw"])$(name).onclick=()=>{
+    state.mode=state.mode===name?null:name;render();
+  };
+  document.addEventListener("keydown",event=>{
+    if(event.key==="Escape"&&!$("dialog").open){state.mode=null;render();}
+  });
+  $("prev").onclick=()=>go(state.bar-1);
+  $("next").onclick=()=>go(state.bar+1);
+  $("bar").onchange=event=>go(event.target.value);
+  $("bar").onkeydown=event=>{if(event.key==="Enter"){go(event.target.value);event.target.blur();}};
+  $("smaller").onclick=()=>{state.zoom=Math.max(100,state.zoom-25);go(state.bar);};
+  $("larger").onclick=()=>{state.zoom=Math.min(250,state.zoom+25);go(state.bar);};
+  $("part").onchange=event=>{
+    state.part=Number(event.target.value);state.pages={source:0,score:0};
+    state.active=state.mode=null;go(1);
+  };
+  project.parts.forEach((p,k)=>$("part").add(new Option(p.name,k)));
+  $("part").hidden=project.parts.length===1;
+  $("single").hidden=!$("part").hidden;
+  $("single").textContent=part().name;
+  document.title=$("title").textContent=project.title;
+  $("workspace").hidden=false;
+  go(1);
+}
+</script>
+</html>
