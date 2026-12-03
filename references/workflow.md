@@ -15,7 +15,7 @@ python3 part-score-review/scripts/review.py make \
   --title "排练替补分谱" --output "分谱审阅-v1.html" --no-open
 
 python3 part-score-review/scripts/review.py receive "分谱审阅-v1.html" \
-  --output "分谱审阅-v1-提交.json"
+  --output "分谱审阅-v1-提交.json" --session "本次审阅"
 ```
 
 只有一组时传一个 `--pair`。如需自定义声部名或提供原稿小节坐标，可改用 `--manifest review-input.json`。路径相对清单文件。`sourceBoxes` 可留空，原谱先手动翻页，「校准原谱」可以关联某个小节。工程侧定位来自 MuseScore 小节坐标。
@@ -37,14 +37,22 @@ python3 part-score-review/scripts/review.py receive "分谱审阅-v1.html" \
 
 ## 收回标注和复验
 
-用户直接填「第几小节，哪里不对」，也可框出一块谱面，然后点「提交给 AI」。`receive` 仅监听本机，默认最多等待 30 分钟，可用 `--timeout` 调整秒数。Agent 在当前对话持续等待，收到提交后读取本地记录。每次接收只接受一次提交。JSON 含原稿与工程的 SHA-256 指纹、小节、页码、选区和意见。
+用户直接填「第几小节，哪里不对」，也可框出一块谱面，然后点「提交给 AI」。`receive` 仅监听本机，默认每轮最多等待 30 分钟，可用 `--timeout` 调整秒数。使用尚不存在的目录作为 `--session`，让接收进程在同一地址持续运行。看到「已收到提交」时读取本地记录。每轮只接受一次提交。
 
 ```bash
 python3 part-score-review/scripts/review.py issues "排练替补分谱-审阅意见.json" \
   --pair "圆号1.pdf" "圆号1-v1.mscz" --pair "长号2.pdf" "长号2-v1.mscz"
 ```
 
-完成改动后，通过 `make` 使用同一份 PDF、同一声部名称和新工程生成新版 HTML。给新版的 `receive` 传 `--previous "分谱审阅-v1-提交.json"`，自动带入旧标注。用户在改过的位置点「确认已修」再提交。只打开离线 HTML 时，也可手动导入和导出意见。`issues` 核验的是提交时的工程版本，旧工程上的选区按其原始版本留存。
+完成改动后，通过 `make --no-open` 使用同一份 PDF、同一声部名称和新工程生成新版 HTML。另开一个命令执行 `advance`，原浏览器标签页会自动更新并带入旧标注。用户在改过的位置点「确认已修」再提交。审阅完成时执行 `finish`。
+
+```bash
+python3 part-score-review/scripts/review.py advance "本次审阅" "分谱审阅-v2.html" \
+  --output "分谱审阅-v2-提交.json"
+python3 part-score-review/scripts/review.py finish "本次审阅"
+```
+
+只打开离线 HTML 时，也可手动导入和导出意见。`issues` 核验的是提交时的工程版本，旧工程上的选区按其原始版本留存。
 
 ## 同音替补
 

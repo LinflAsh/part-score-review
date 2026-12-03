@@ -220,18 +220,57 @@ def inspect_issues(args):
     return 0
 
 
-def receive(args):
-    page = Path(args.html).read_text(encoding="utf-8")
+def review_page(path):
+    page = Path(path).read_text(encoding="utf-8")
     if HANDOFF_PAYLOAD not in page or PAGE_PAYLOAD in page:
         raise ReviewError("请先用当前版本的 make --no-open 生成审阅页。")
-    output = Path(args.output).resolve()
+    return page
+
+
+def submission_path(path):
+    output = Path(path).resolve()
     if output.exists() or output.suffix.lower() != ".json":
         raise ReviewError("接收结果需要一个尚不存在的 .json 路径。")
     output.parent.mkdir(parents=True, exist_ok=True)
+    return output
+
+
+def write_once(output, data):
+    temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
+    staging = Path(temp.name)
+    try:
+        with temp:
+            json.dump(data, temp, ensure_ascii=False, indent=2)
+        os.link(staging, output)
+    finally:
+        staging.unlink()
+
+
+def advance(args):
+    session = Path(args.session).resolve(strict=True)
+    review_page(args.html)
+    output = submission_path(args.output)
+    write_once(session / "next.json", {"html": str(Path(args.html).resolve()), "output": str(output)})
+    print(f"新版已交给当前审阅页，等待提交：{output}", flush=True)
+    return 0
+
+
+def finish(args):
+    write_once(Path(args.session).resolve(strict=True) / "complete.json", {})
+    return 0
+
+
+def receive(args):
+    page = review_page(args.html)
+    output = submission_path(args.output)
+    session = Path(args.session).resolve() if args.session else None
+    if session:
+        session.mkdir()
+    queued = session / "next.json" if session else None
+    completion = session / "complete.json" if session else None
     route = "/" + secrets.token_urlsafe(24)
     previous = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
-    payload = json.dumps({"route": route, "previous": previous}, ensure_ascii=False).replace("<", "\\u003c")
-    document = page.replace(HANDOFF_PAYLOAD, HANDOFF_PAYLOAD.replace(">null<", f">{payload}<"), 1).encode("utf-8")
+    revision = 1
     submitted = False
 
     class ReviewHandler(BaseHTTPRequestHandler):
@@ -243,11 +282,20 @@ def receive(args):
             pass
 
         def do_GET(self):
-            if self.path != route or self.headers.get("Host") != host:
+            if self.headers.get("Host") != host or self.path not in (route, route + "/status"):
                 self.send_error(404)
                 return
+            if self.path.endswith("/status"):
+                document = json.dumps({"revision": revision, "complete": bool(submitted and completion and completion.exists())}).encode("utf-8")
+                content_type = "application/json"
+            else:
+                latest = json.loads(output.read_text(encoding="utf-8")) if submitted else previous
+                payload = json.dumps({"route": route, "previous": latest, "revision": revision,
+                                      "follow": bool(session), "waiting": submitted}, ensure_ascii=False).replace("<", "\\u003c")
+                document = page.replace(HANDOFF_PAYLOAD, HANDOFF_PAYLOAD.replace(">null<", f">{payload}<"), 1).encode("utf-8")
+                content_type = "text/html; charset=utf-8"
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(document)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Referrer-Policy", "no-referrer")
@@ -258,6 +306,9 @@ def receive(args):
             nonlocal submitted
             if self.path != route or self.headers.get("Host") != host or self.headers.get("Origin") != origin:
                 self.send_error(403)
+                return
+            if submitted or (session and self.headers.get("X-Review-Revision") != str(revision)):
+                self.send_error(409)
                 return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
@@ -270,20 +321,14 @@ def receive(args):
                 self.send_error(400)
                 return
             try:
-                temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
-                staging = Path(temp.name)
-                try:
-                    with temp:
-                        json.dump(data, temp, ensure_ascii=False, indent=2)
-                    os.link(staging, output)
-                finally:
-                    staging.unlink()
+                write_once(output, data)
             except OSError:
                 self.send_error(500)
                 return
             submitted = True
             self.send_response(204)
             self.end_headers()
+            print(f"已收到提交：{output}", flush=True)
 
     with HTTPServer(("127.0.0.1", 0), ReviewHandler) as server:
         host = f"127.0.0.1:{server.server_port}"
@@ -293,13 +338,27 @@ def receive(args):
         if not args.no_open:
             webbrowser.open(url)
         deadline = time.monotonic() + args.timeout
-        while not submitted:
+        while session or not submitted:
+            if submitted and queued and queued.exists():
+                change = json.loads(queued.read_text(encoding="utf-8"))
+                next_page = review_page(change["html"])
+                next_output = submission_path(change["output"])
+                previous = json.loads(output.read_text(encoding="utf-8"))
+                queued.unlink()
+                page, output = next_page, next_output
+                revision += 1
+                submitted = False
+                deadline = time.monotonic() + args.timeout
+                print(f"已更新当前审阅页，等待第 {revision} 轮提交。", flush=True)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 print("等待审阅超时。", file=sys.stderr)
                 return 2
             server.timeout = min(1, remaining)
+            was_submitted = submitted
             server.handle_request()
+            if submitted and not was_submitted:
+                deadline = time.monotonic() + args.timeout
     print(output, flush=True)
     return 0
 
@@ -398,9 +457,18 @@ def main():
     receiver.add_argument("html")
     receiver.add_argument("--output", "-o", required=True)
     receiver.add_argument("--previous", help="自动加载上一轮提交")
+    receiver.add_argument("--session", help="开启持续审阅，用一个新目录交换修订版本")
     receiver.add_argument("--timeout", type=int, default=1800)
     receiver.add_argument("--no-open", action="store_true")
     receiver.set_defaults(run=receive)
+    updater = cli.add_parser("advance", help="将新版送到已打开的审阅页")
+    updater.add_argument("session")
+    updater.add_argument("html")
+    updater.add_argument("--output", "-o", required=True)
+    updater.set_defaults(run=advance)
+    done = cli.add_parser("finish", help="在当前审阅页显示审阅完成")
+    done.add_argument("session")
+    done.set_defaults(run=finish)
     notes = cli.add_parser("issues", help="确认标注引用的 PDF 和工程版本")
     notes.add_argument("file")
     notes.add_argument("--pair", nargs=2, action="append", required=True, metavar=("PDF", "MSCZ"))

@@ -128,6 +128,7 @@ if (project?.schema === "part-score-review/project@1" && project.parts.length) s
 else $("empty").hidden = false;
 function start(project) {
   const handoff=JSON.parse($("handoff").textContent);
+  const viewKey="part-score-review:view";
   const sides = ["source","score"];
   const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
                  active:null,draft:null,drag:null};
@@ -331,23 +332,49 @@ function start(project) {
     link.href=url;link.download=(project.title||"分谱审阅").slice(0,80)+"-审阅意见.json";
     link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
+  function waitForRevision() {
+    $("export").disabled=true;
+    $("export").textContent=handoff.follow?"已提交 · 等待 AI":"已提交";
+    $("new").disabled=true;
+    $("draw").disabled=true;
+    $("anchor").disabled=true;
+    state.mode=null;
+    state.submitted=true;
+    render();
+    if(!handoff.follow)return;
+    async function poll() {
+      try {
+        const response=await fetch(handoff.route+"/status",{cache:"no-store"});
+        if(!response.ok)throw new Error();
+        const {revision,complete}=await response.json();
+        if(complete) {
+          $("export").textContent="审阅完成";
+          return;
+        }
+        if(revision>handoff.revision) {
+          try {sessionStorage.setItem(viewKey,JSON.stringify({id:part().id,bar:state.bar,zoom:state.zoom}));} catch {}
+          location.reload();
+          return;
+        }
+        $("export").textContent="已提交 · 等待 AI";
+      } catch {
+        $("export").textContent="连接已断开 · 正在重试";
+      }
+      setTimeout(poll,1500);
+    }
+    setTimeout(poll,1000);
+  }
   async function submit() {
     const result=collectNotes();
     if(!result.parts.some(part=>part.issues.length) && !confirm("确认本轮没有修改意见？"))return;
     $("export").disabled=true;
     try {
       const response=await fetch(handoff.route,{
-        method:"POST",headers:{"Content-Type":"application/json"},
+        method:"POST",headers:{"Content-Type":"application/json","X-Review-Revision":String(handoff.revision)},
         body:JSON.stringify(result)
       });
       if(response.status!==204)throw new Error();
-      $("export").textContent="已提交";
-      $("new").disabled=true;
-      $("draw").disabled=true;
-      $("anchor").disabled=true;
-      state.mode=null;
-      state.submitted=true;
-      render();
+      waitForRevision();
       notify("已提交给本地 AI。");
     } catch {
       $("export").disabled=false;
@@ -445,11 +472,25 @@ function start(project) {
   $("single").textContent=part().name;
   document.title=$("title").textContent=project.title;
   $("workspace").hidden=false;
-  go(1);
+  if(handoff?.follow) {
+    try {
+      const view=JSON.parse(sessionStorage.getItem(viewKey));
+      sessionStorage.removeItem(viewKey);
+      const index=project.parts.findIndex(p=>p.id===view?.id);
+      if(index>=0) {
+        state.part=index;
+        state.bar=view.bar;
+        state.zoom=view.zoom;
+        $("part").value=index;
+      }
+    } catch {}
+  }
+  go(state.bar);
   if(handoff?.previous?.parts?.length) {
     try { loadNotes(handoff.previous); }
     catch(error) { notify(error.message); }
   }
+  if(handoff?.waiting)waitForRevision();
 }
 </script>
 </html>
