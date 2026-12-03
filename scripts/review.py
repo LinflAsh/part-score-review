@@ -7,13 +7,16 @@ import base64
 from collections import Counter
 from fractions import Fraction
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import shutil
+import secrets
 import subprocess
 import sys
 import tempfile
+import time
 import webbrowser
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
@@ -21,6 +24,8 @@ from zipfile import ZipFile
 TEMPLATE = Path(__file__).resolve().parents[1] / "assets" / "review.html"
 DPI = 360  # MuseScore .mpos units are 12 times the requested image DPI.
 PAGE_PAYLOAD = "SCORE_REVIEW_DATA_PLACEHOLDER"
+HANDOFF_PAYLOAD = '<script type="application/json" id="handoff">null</script>'
+MAX_SUBMISSION = 4 * 1024 * 1024
 DURATION = {
     "long": 16, "breve": 8, "whole": 4, "half": 2, "quarter": 1,
     "eighth": Fraction(1, 2), "16th": Fraction(1, 4),
@@ -215,6 +220,90 @@ def inspect_issues(args):
     return 0
 
 
+def receive(args):
+    page = Path(args.html).read_text(encoding="utf-8")
+    if HANDOFF_PAYLOAD not in page or PAGE_PAYLOAD in page:
+        raise ReviewError("请先用当前版本的 make --no-open 生成审阅页。")
+    output = Path(args.output).resolve()
+    if output.exists() or output.suffix.lower() != ".json":
+        raise ReviewError("接收结果需要一个尚不存在的 .json 路径。")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    route = "/" + secrets.token_urlsafe(24)
+    previous = json.loads(Path(args.previous).read_text(encoding="utf-8")) if args.previous else None
+    payload = json.dumps({"route": route, "previous": previous}, ensure_ascii=False).replace("<", "\\u003c")
+    document = page.replace(HANDOFF_PAYLOAD, HANDOFF_PAYLOAD.replace(">null<", f">{payload}<"), 1).encode("utf-8")
+    submitted = False
+
+    class ReviewHandler(BaseHTTPRequestHandler):
+        def setup(self):
+            super().setup()
+            self.connection.settimeout(5)
+
+        def log_message(self, *_args):
+            pass
+
+        def do_GET(self):
+            if self.path != route or self.headers.get("Host") != host:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(document)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(document)
+
+        def do_POST(self):
+            nonlocal submitted
+            if self.path != route or self.headers.get("Host") != host or self.headers.get("Origin") != origin:
+                self.send_error(403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= MAX_SUBMISSION or self.headers.get_content_type() != "application/json":
+                    raise ValueError
+                data = json.loads(self.rfile.read(length))
+                if not isinstance(data, dict) or data.get("schema") != "part-score-review/notes@1" or not isinstance(data.get("parts"), list):
+                    raise ValueError
+            except (ValueError, TimeoutError):
+                self.send_error(400)
+                return
+            try:
+                temp = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=output.parent, delete=False)
+                staging = Path(temp.name)
+                try:
+                    with temp:
+                        json.dump(data, temp, ensure_ascii=False, indent=2)
+                    os.link(staging, output)
+                finally:
+                    staging.unlink()
+            except OSError:
+                self.send_error(500)
+                return
+            submitted = True
+            self.send_response(204)
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), ReviewHandler) as server:
+        host = f"127.0.0.1:{server.server_port}"
+        origin = f"http://{host}"
+        url = origin + route
+        print(f"等待网页提交：{url}", flush=True)
+        if not args.no_open:
+            webbrowser.open(url)
+        deadline = time.monotonic() + args.timeout
+        while not submitted:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                print("等待审阅超时。", file=sys.stderr)
+                return 2
+            server.timeout = min(1, remaining)
+            server.handle_request()
+    print(output, flush=True)
+    return 0
+
+
 def note_grid(staff):
     bars = []
     meter = None
@@ -305,6 +394,13 @@ def main():
     creator.add_argument("--width", type=int, default=1500, choices=range(800, 2401),
                          metavar="800–2400")
     creator.set_defaults(run=make)
+    receiver = cli.add_parser("receive", help="打开本地审阅页并等待提交")
+    receiver.add_argument("html")
+    receiver.add_argument("--output", "-o", required=True)
+    receiver.add_argument("--previous", help="自动加载上一轮提交")
+    receiver.add_argument("--timeout", type=int, default=1800)
+    receiver.add_argument("--no-open", action="store_true")
+    receiver.set_defaults(run=receive)
     notes = cli.add_parser("issues", help="确认标注引用的 PDF 和工程版本")
     notes.add_argument("file")
     notes.add_argument("--pair", nargs=2, action="append", required=True, metavar=("PDF", "MSCZ"))

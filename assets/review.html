@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>分谱审阅</title>
 <style>
 :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#25322d;background:#e8e7dd;--paper:#fafaf4;--line:#dbded1;--green:#245e49;--muted:#5c6960}
@@ -118,6 +118,7 @@ dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
 </dialog>
 <div id="toast" role="status" hidden></div>
 <script type="application/json" id="project">SCORE_REVIEW_DATA_PLACEHOLDER</script>
+<script type="application/json" id="handoff">null</script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -126,6 +127,7 @@ try { project = JSON.parse($("project").textContent); } catch { project = null; 
 if (project?.schema === "part-score-review/project@1" && project.parts.length) start(project);
 else $("empty").hidden = false;
 function start(project) {
+  const handoff=JSON.parse($("handoff").textContent);
   const sides = ["source","score"];
   const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
                  active:null,draft:null,drag:null};
@@ -208,7 +210,8 @@ function start(project) {
         marks[part().id]=here().filter(x=>x.id!==issue.id);
         persist();render();
       }));
-      card.append(actions);$("issues").append(card);
+      if(!state.submitted)card.append(actions);
+      $("issues").append(card);
     }
   }
   function render() {
@@ -310,8 +313,8 @@ function start(project) {
       edit(null,{side,page,rect,measure});
     };
   }
-  function download() {
-    const result={schema:"part-score-review/notes@1",title:project.title,
+  function collectNotes() {
+    return {schema:"part-score-review/notes@1",title:project.title,
       parts:project.parts.flatMap(p=>{
         const issues=marks[p.id]||[], map=anchors[p.id]||{};
         if(!issues.length&&!Object.keys(map).length)return [];
@@ -319,18 +322,46 @@ function start(project) {
         return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,anchors:map,
                  issues:issues.map(i=>({...i,state:i.verified===scoreSha256?"done":i.scoreSha256===scoreSha256?"open":"recheck"}))}];
       })};
+  }
+  function download() {
+    const result=collectNotes();
     if(!result.parts.length){notify("暂无可导出的意见或小节校准。");return;}
     const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:"application/json"}));
     const link=document.createElement("a");
     link.href=url;link.download=(project.title||"分谱审阅").slice(0,80)+"-审阅意见.json";
     link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
+  async function submit() {
+    const result=collectNotes();
+    if(!result.parts.some(part=>part.issues.length) && !confirm("确认本轮没有修改意见？"))return;
+    $("export").disabled=true;
+    try {
+      const response=await fetch(handoff.route,{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify(result)
+      });
+      if(response.status!==204)throw new Error();
+      $("export").textContent="已提交";
+      $("new").disabled=true;
+      $("draw").disabled=true;
+      $("anchor").disabled=true;
+      state.mode=null;
+      state.submitted=true;
+      render();
+      notify("已提交给本地 AI。");
+    } catch {
+      $("export").disabled=false;
+      notify("提交未完成。请回到对话，让 AI 重新开启接收。");
+    }
+  }
   function rectangular(r) {
     return Array.isArray(r)&&r.length===4&&r.every(Number.isFinite)&&r[0]>=0&&r[1]>=0&&
            r[2]>0&&r[3]>0&&r[0]+r[2]<=1.001&&r[1]+r[3]<=1.001;
   }
   async function importNotes(file) {
-    const imported=JSON.parse(await file.text());
+    loadNotes(JSON.parse(await file.text()));
+  }
+  function loadNotes(imported) {
     if(imported.schema!=="part-score-review/notes@1" || !Array.isArray(imported.parts))throw new Error("请选择此工具导出的审阅意见 JSON。");
     let found=0;
     for(const group of imported.parts) {
@@ -377,7 +408,11 @@ function start(project) {
   };
   $("cancel").onclick=()=>$("dialog").close();
   $("new").onclick=()=>edit();
-  $("export").onclick=download;
+  $("export").onclick=handoff?submit:download;
+  if(handoff) {
+    $("export").textContent="提交给 AI";
+    $("import").hidden=true;
+  }
   $("import").onclick=()=>$("import-file").click();
   $("import-file").onchange=async event=>{
     try {if(event.target.files.length)await importNotes(event.target.files[0]);}
@@ -411,6 +446,10 @@ function start(project) {
   document.title=$("title").textContent=project.title;
   $("workspace").hidden=false;
   go(1);
+  if(handoff?.previous?.parts?.length) {
+    try { loadNotes(handoff.previous); }
+    catch(error) { notify(error.message); }
+  }
 }
 </script>
 </html>
