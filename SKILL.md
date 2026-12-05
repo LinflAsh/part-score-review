@@ -9,7 +9,8 @@ description: 把用户给的一份或多份 PDF 分谱转换为同乐器的 Muse
 
 - 只处理用户指定的 PDF。每份原谱对应一份同乐器、同记谱方式的 MuseScore 工程。同名工程存在时，先核对对应关系。只有 PDF 时，默认读取作者仓库的 `skill/SKILL.md`，从 Step 0 开始在本机运行 Audiveris-Bandscore，生成 MusicXML 并由 MuseScore 保存为 `.mscz`。已有对应工程时可复用。 [Audiveris-Bandscore 原仓库工作流](https://github.com/hibikiwtnb/audiveris-bandscore/blob/bandscore/skill/SKILL.md)
 - 在打开给用户的网页之前，先对照原 PDF，自查每份分谱的小节对齐、长休止、反复、音高和时值。优先找出临时升降号、倚音、延音和多声部和弦的识别错误。修正有原稿证据的差异，并在 MuseScore 重开或导出验证。保留仍不清楚的声部和小节，等用户确认。程序能对比工程数据，原稿的识别准确性要看原 PDF。
-- 用 [scripts/review.py](scripts/review.py) 的 `make --no-open` 生成审阅页，再以长运行任务启动 `receive --session`，让它自动打开浏览器。把地址和工程路径交给用户，指出仍存疑的小节。请用户填小节、拍点和意见或在任一侧圈选，然后点「提交给 AI」。轮询运行中的命令，看到「已收到提交」即读取该行所指的文件并修订。接收进程需继续运行，供同一页面加载修订版。如果只有静态 HTML 可用，可通过导出 JSON 回传。命令见[本地审阅与修订](references/workflow.md)。
+- 用 [scripts/review.py](scripts/review.py) 的 `make --no-open` 生成审阅页，再以长运行任务启动 `receive --session`，让它自动打开浏览器。在进度消息中给出地址和工程路径，指出仍存疑的小节。用户填小节、拍点和意见或在任一侧圈选，然后点「提交给 AI」。如果只有静态 HTML 可用，可通过导出 JSON 回传。命令见[本地审阅与修订](references/workflow.md)。
+- **开启接收后，当前 Agent 必须留在这一轮持续等待。** 用户说「打开审阅台，我看一下」也适用，除非用户明确只要预览或要求停止。通过命令会话分段等待输出，看到「已收到提交」就读取该行所指的文件并开始修订。继续监听原接收进程，让它向同一个页面送新版并接收复验。网页只把意见交给已在等待的 Agent。用户已确认完成、明确停止或接收超时后再结束；若超时，说明接收已停止以及如何继续。
 
 ## 按意见修订
 
