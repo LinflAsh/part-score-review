@@ -26,6 +26,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);height
 .compare{display:flex;flex-direction:column;min-width:0;min-height:0}
 .controls{background:var(--paper);border-bottom:1px solid var(--line);padding:8px 12px;font-size:13px}
 #part{max-width:245px}
+#part-ok{min-width:72px}
+#review-progress{white-space:nowrap}
 #bar{width:67px}
 .nav{margin-right:auto}
 .panes{display:grid;grid-template-columns:1fr 1fr;gap:1px;flex:1;min-height:0;background:#cdd0c5}
@@ -85,6 +87,7 @@ dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
    <div class="row">
     <button id="smaller" aria-label="缩小">−</button><button id="larger" aria-label="放大">＋</button>
     <button id="anchor" aria-pressed="false">校准原谱</button><button id="draw" aria-pressed="false">圈选标注</button>
+    <button id="part-ok" type="button" aria-pressed="false">本谱 OK</button><span id="review-progress" class="small" role="status"></span>
    </div>
   </div>
   <div id="hint" hidden></div>
@@ -102,6 +105,7 @@ dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
  <aside>
   <div class="aside-head"><h2 id="issues-heading">标注</h2><button id="new" type="button">＋ 添加意见</button></div>
   <div id="issues"></div>
+  <div class="aside-head" id="resolved-footer" hidden><button id="toggle-resolved" type="button" aria-expanded="false"></button></div>
  </aside>
 </main>
 <p id="empty" hidden>用 AI 先生成审阅 HTML，再打开生成的文件。</p>
@@ -131,20 +135,21 @@ function start(project) {
   const viewKey="part-score-review:view";
   const sides = ["source","score"];
   const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
-                 active:null,draft:null,drag:null};
+                 active:null,draft:null,drag:null,showResolved:false};
   const store = "part-score-review:" + project.parts.map(p=>p.id+p.scoreSha256).join(":");
-  let marks = {}, anchors = {}, timer;
+  let marks = {}, anchors = {}, reviewed = {}, timer;
   try {
     const last = JSON.parse(localStorage.getItem(store));
-    if (last) { marks=last.marks; anchors=last.anchors; }
+    if (last) { marks=last.marks||{}; anchors=last.anchors||{}; reviewed=last.reviewed||{}; }
   } catch {}
   const part = () => project.parts[state.part];
   const here = () => marks[part().id] || [];
+  const isReviewed = p => reviewed[p.id] === p.scoreSha256;
   const sourceLabel = side => side==="source" ? "原 PDF" : "MuseScore";
-  const status = issue => issue.verified === part().scoreSha256 ? "已确认" :
+  const status = issue => issue.verified ? "已解决" :
                         issue.scoreSha256 === part().scoreSha256 ? "待修改" : "待复验";
   function persist() {
-    try {localStorage.setItem(store,JSON.stringify({marks,anchors}));} catch {}
+    try {localStorage.setItem(store,JSON.stringify({marks,anchors,reviewed}));} catch {}
   }
   function notify(text) {
     $("toast").textContent=text;$("toast").hidden=false;
@@ -177,7 +182,7 @@ function start(project) {
     const match=ref(side,state.bar);
     if(match?.page===current)layer.append(selectBox(match.rect));
     for(const issue of here()) {
-      if(issue.side===side && issue.page===current && issue.rect &&
+      if(!issue.verified && issue.side===side && issue.page===current && issue.rect &&
          (side==="source"||issue.scoreSha256===p.scoreSha256))
         layer.append(selectBox(issue.rect,"issue"+(issue.id===state.active?" active":"")));
     }
@@ -189,8 +194,14 @@ function start(project) {
   }
   function showIssues() {
     $("issues").replaceChildren();
-    $("issues-heading").textContent="标注"+(here().length?" · "+here().length:"");
+    const open=here().filter(issue=>!issue.verified).length;
+    const solved=here().length-open;
+    $("issues-heading").textContent=open?"标注 · "+open:"标注";
+    $("resolved-footer").hidden=!solved;
+    $("toggle-resolved").textContent=state.showResolved?"隐藏已解决":"已解决 · "+solved;
+    $("toggle-resolved").setAttribute("aria-expanded",String(state.showResolved&&solved>0));
     for(const issue of here()) {
+      if(issue.verified&&!state.showResolved)continue;
       const card=document.createElement("article");
       card.className="card"+(issue.id===state.active?" active":"");
       const where=issue.measure?"第 "+issue.measure+" 小节":"未标小节";
@@ -202,9 +213,10 @@ function start(project) {
       card.append(description);
       const actions=document.createElement("div");actions.className="actions";
       actions.append(markerButton("编辑",()=>edit(issue)));
-      actions.append(markerButton(issue.verified===part().scoreSha256?"撤销确认":"确认已修",()=>{
-        issue.verified=issue.verified===part().scoreSha256?null:part().scoreSha256;
-        persist();showIssues();
+      actions.append(markerButton(issue.verified?"重新打开":"标记已解决",()=>{
+        issue.verified=issue.verified?null:part().scoreSha256;
+        if(issue.verified)state.active=null;
+        persist();render();
       }));
       actions.append(markerButton("删除",()=>{
         if(!confirm("删除这条意见？"))return;
@@ -217,6 +229,13 @@ function start(project) {
   }
   function render() {
     const p=part();
+    $("part-ok").textContent=isReviewed(p)?"✓ 本谱已审":"本谱 OK";
+    $("part-ok").setAttribute("aria-pressed",String(isReviewed(p)));
+    $("part-ok").disabled=Boolean(state.submitted);
+    $("review-progress").textContent="已审 "+project.parts.filter(isReviewed).length+" / "+project.parts.length;
+    project.parts.forEach((item,index)=>{
+      $("part").options[index].textContent=(isReviewed(item)?"✓ ":"")+item.name;
+    });
     $("bar").value=state.bar;$("bar").max=p.measureCount;
     $("total").textContent="/ "+p.measureCount;
     $("prev").disabled=state.bar<=1;$("next").disabled=state.bar>=p.measureCount;
@@ -318,10 +337,11 @@ function start(project) {
     return {schema:"part-score-review/notes@1",title:project.title,
       parts:project.parts.flatMap(p=>{
         const issues=marks[p.id]||[], map=anchors[p.id]||{};
-        if(!issues.length&&!Object.keys(map).length)return [];
+        const reviewedSha256=isReviewed(p)?p.scoreSha256:null;
+        if(!issues.length&&!Object.keys(map).length&&!reviewedSha256)return [];
         const {id,name,sourceFile,scoreFile,sourceSha256,scoreSha256}=p;
-        return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,anchors:map,
-                 issues:issues.map(i=>({...i,state:i.verified===scoreSha256?"done":i.scoreSha256===scoreSha256?"open":"recheck"}))}];
+        return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,anchors:map,reviewedSha256,
+                 issues:issues.map(i=>({...i,state:i.verified?"done":i.scoreSha256===scoreSha256?"open":"recheck"}))}];
       })};
   }
   function download() {
@@ -366,7 +386,7 @@ function start(project) {
   }
   async function submit() {
     const result=collectNotes();
-    if(!result.parts.some(part=>part.issues.length) && !confirm("确认本轮没有修改意见？"))return;
+    if(!result.parts.some(part=>part.issues.length||part.reviewedSha256) && !confirm("确认本轮没有修改意见？"))return;
     $("export").disabled=true;
     try {
       const response=await fetch(handoff.route,{
@@ -396,6 +416,8 @@ function start(project) {
       if(!p)continue;
       found++;
       marks[p.id]??=[];anchors[p.id]??={};
+      if(group.reviewedSha256===p.scoreSha256&&!(p.id in reviewed))
+        reviewed[p.id]=p.scoreSha256;
       for(const note of group.issues||[]) {
         if(typeof note.id!=="string"||typeof note.detail!=="string"||!sides.includes(note.side)||
            !Number.isInteger(note.page)||note.page<0||typeof note.scoreSha256!=="string"||
@@ -405,7 +427,7 @@ function start(project) {
         marks[p.id].push({id:note.id,detail:note.detail.slice(0,1500),side:note.side,page:note.page,rect:note.rect,
           measure:Number.isInteger(note.measure)&&note.measure>=1&&note.measure<=p.measureCount?note.measure:null,
           beat:typeof note.beat==="string"?note.beat.slice(0,40):"",scoreSha256:note.scoreSha256,
-          verified:typeof note.verified==="string"?note.verified:null});
+          verified:typeof note.verified==="string"?note.verified:note.state==="done"?group.scoreSha256:null});
       }
       for(const [bar,box] of Object.entries(group.anchors||{})) {
         const n=Number(bar);
@@ -435,6 +457,13 @@ function start(project) {
   };
   $("cancel").onclick=()=>$("dialog").close();
   $("new").onclick=()=>edit();
+  $("toggle-resolved").onclick=()=>{
+    state.showResolved=!state.showResolved;showIssues();
+  };
+  $("part-ok").onclick=()=>{
+    reviewed[part().id]=isReviewed(part())?null:part().scoreSha256;
+    persist();render();
+  };
   $("export").onclick=handoff?submit:download;
   if(handoff) {
     $("export").textContent="提交给 AI";
@@ -464,7 +493,7 @@ function start(project) {
   $("larger").onclick=()=>{state.zoom=Math.min(250,state.zoom+25);go(state.bar);};
   $("part").onchange=event=>{
     state.part=Number(event.target.value);state.pages={source:0,score:0};
-    state.active=state.mode=null;go(1);
+    state.active=state.mode=null;state.showResolved=false;go(1);
   };
   project.parts.forEach((p,k)=>$("part").add(new Option(p.name,k)));
   $("part").hidden=project.parts.length===1;

@@ -211,7 +211,8 @@ def inspect_issues(args):
             raise ReviewError(f"{p['name']} 对不上提供的 PDF 或 MuseScore 版本。请打开正确版本复核。")
     print(f"# {data['title']}")
     for p in data["parts"]:
-        print(f"\n## {p['name']} · {p['scoreFile']} · {p['scoreSha256'][:10]}")
+        reviewed = " · 已审" if p.get("reviewedSha256") == p["scoreSha256"] else ""
+        print(f"\n## {p['name']} · {p['scoreFile']} · {p['scoreSha256'][:10]}{reviewed}")
         for issue in p["issues"]:
             loc = f"第 {issue['measure']} 小节" if issue["measure"] else "小节待定位"
             page = f"{'原 PDF' if issue['side']=='source' else 'MuseScore'} 第 {issue['page']+1} 页"

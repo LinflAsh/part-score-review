@@ -44,7 +44,7 @@ python3 part-score-review/scripts/review.py issues "排练替补分谱-审阅意
   --pair "圆号1.pdf" "圆号1-v1.mscz" --pair "长号2.pdf" "长号2-v1.mscz"
 ```
 
-完成改动后，通过 `make --no-open` 使用同一份 PDF、同一声部名称和新工程生成新版 HTML。另开一个命令执行 `advance`，原浏览器标签页会自动更新并带入旧标注。用户在改过的位置点「确认已修」再提交。审阅完成时执行 `finish`。
+完成改动后，通过 `make --no-open` 使用同一份 PDF、同一声部名称和新工程生成新版 HTML。另开一个命令执行 `advance`，原浏览器标签页会自动更新并带入旧标注。用户可点「标记已解决」，该意见从默认列表和谱面隐藏，可从「已解决」恢复。每份分谱看完可单独点「本谱 OK」，进度会更新。工程版本变化时仅对应分谱需要重新点 OK。审阅完成时执行 `finish`。
 
 ```bash
 python3 part-score-review/scripts/review.py advance "本次审阅" "分谱审阅-v2.html" \
