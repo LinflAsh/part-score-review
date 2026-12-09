@@ -148,6 +148,36 @@ def valid_box(item, pages, measures):
             and 1 <= int(item["start"]) <= int(item["end"]) <= measures
             and 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1-x+0.00001 and 0 < h <= 1-y+0.00001)
 
+def first_playback_times(layout):
+    times = {}
+    for event in layout.findall("events/event"):
+        times.setdefault(event.get("elid"), int(event.get("position")) / 1000)
+    return times
+
+
+def playback_data(mpos, spos, mp3, pages, boxes):
+    measures = ET.parse(mpos)
+    measure_times = first_playback_times(measures)
+    bar_starts = {box["start"]: measure_times[element.get("id")]
+                  for box, element in zip(boxes, measures.findall("elements/element"))
+                  if element.get("id") in measure_times}
+    segments = ET.parse(spos)
+    segment_times = first_playback_times(segments)
+    scale = DPI * 12 / 72
+    points = [[] for _ in pages]
+    for element in segments.findall("elements/element"):
+        time = segment_times.get(element.get("id"))
+        if time is None:
+            continue
+        index = int(element.get("page"))
+        page = pages[index]
+        x = float(element.get("x")) + float(element.get("sx")) / 2
+        y = float(element.get("y"))
+        points[index].append([round(x / (page["width"] * scale), 5),
+                              round(y / (page["height"] * scale), 5), time])
+    return {"src": "data:audio/mpeg;base64," + base64.b64encode(mp3.read_bytes()).decode("ascii"),
+            "bars": bar_starts, "points": points}
+
 
 def make(args):
     out = Path(args.output).expanduser().resolve()
@@ -168,6 +198,7 @@ def make(args):
     with tempfile.TemporaryDirectory(prefix="part-score-review-") as staging:
         staging = Path(staging)
         jobs = []
+        audio_jobs = []
         for index, row in enumerate(rows, 1):
             pdf, score = (Path(row[key]).expanduser().resolve(strict=True) for key in ("pdf", "score"))
             if pdf.suffix.lower() != ".pdf" or score.suffix.lower() not in (".mscx", ".mscz"):
@@ -175,8 +206,16 @@ def make(args):
             row.update(pdf=pdf, score=score, native=native(score))
             row["preview"] = staging / f"part-{index}.pdf"
             row["mpos"] = staging / f"part-{index}.mpos"
-            jobs.append((score, [row["preview"], row["mpos"]]))
+            exports = [row["preview"], row["mpos"]]
+            if args.audio:
+                row["spos"] = staging / f"part-{index}.spos"
+                row["mp3"] = staging / f"part-{index}.mp3"
+                exports.append(row["spos"])
+                audio_jobs.append((score, [row["mp3"]]))
+            jobs.append((score, exports))
         export(binary, jobs, staging)
+        if audio_jobs:
+            export(binary, audio_jobs, staging)
         for row in rows:
             original = read_pages(row["pdf"], args.width)
             engraving = read_pages(row["preview"], args.width)
@@ -187,10 +226,15 @@ def make(args):
             part_id = sha256(f"{original_hash}\n{part_name}".encode("utf-8")).hexdigest()
             if any(item["id"] == part_id for item in model["parts"]):
                 raise ReviewError("同一原 PDF 有重复声部名称。请用 manifest 区分名称。")
-            model["parts"].append({"id": part_id, "name": part_name, "sourceFile": row["pdf"].name,
+            part = {"id": part_id, "name": part_name, "sourceFile": row["pdf"].name,
                 "scoreFile": row["score"].name, "sourceSha256": original_hash, "scoreSha256": score_hash,
                 "measureCount": count, "source": {"pages": original, "boxes": given},
-                "score": {"pages": engraving, "boxes": positions}})
+                "score": {"pages": engraving, "boxes": positions}}
+            if args.audio:
+                if not positions:
+                    raise ReviewError(f"{part_name} 的小节坐标与工程不一致，无法制作点谱试听。")
+                part["audio"] = playback_data(row["mpos"], row["spos"], row["mp3"], engraving, positions)
+            model["parts"].append(part)
     text = json.dumps(model, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("x", encoding="utf-8") as written:
@@ -450,6 +494,7 @@ def main():
     creator.add_argument("--output", "-o", required=True)
     creator.add_argument("--title")
     creator.add_argument("--musescore")
+    creator.add_argument("--audio", action="store_true", help="用 MuseScore 音频为右侧谱面添加点选试听")
     creator.add_argument("--no-open", action="store_true")
     creator.add_argument("--width", type=int, default=1500, choices=range(800, 2401),
                          metavar="800–2400")

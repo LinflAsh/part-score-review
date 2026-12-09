@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; img-src data:; media-src data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>分谱审阅</title>
 <style>
 :root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#25322d;background:#e8e7dd;--paper:#fafaf4;--line:#dbded1;--green:#245e49;--muted:#5c6960}
@@ -28,6 +28,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) minmax(220px,280px);height
 #part{max-width:245px}
 #part-ok{min-width:72px}
 #review-progress{white-space:nowrap}
+#playback{display:flex;align-items:center;flex-wrap:wrap;gap:7px;padding:5px 12px;background:var(--paper);border-bottom:1px solid var(--line)}
+#player{width:min(330px,75vw);height:32px}
+.layer.listening:not(.armed){cursor:pointer}
 #bar{width:67px}
 .nav{margin-right:auto}
 .panes{display:grid;grid-template-columns:1fr 1fr;gap:1px;flex:1;min-height:0;background:#cdd0c5}
@@ -90,6 +93,11 @@ dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
     <button id="part-ok" type="button" aria-pressed="false">本谱 OK</button><span id="review-progress" class="small" role="status"></span>
    </div>
   </div>
+  <div id="playback" hidden>
+   <button id="click-play" type="button" aria-pressed="true">点谱试听</button>
+   <button id="play-bar" type="button">试听当前小节</button>
+   <audio id="player" controls preload="none" aria-label="MuseScore 试听"></audio>
+  </div>
   <div id="hint" hidden></div>
   <div class="panes">
    <section class="pane">
@@ -135,7 +143,8 @@ function start(project) {
   const viewKey="part-score-review:view";
   const sides = ["source","score"];
   const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
-                 active:null,draft:null,drag:null,showResolved:false};
+                 active:null,draft:null,drag:null,showResolved:false,listen:true};
+  const player=$("player");
   const store = "part-score-review:" + project.parts.map(p=>p.id+p.scoreSha256).join(":");
   let marks = {}, anchors = {}, reviewed = {}, timer;
   try {
@@ -177,6 +186,7 @@ function start(project) {
       b.disabled=next<0||next>=pages.length;
     });
     layer.classList.toggle("armed",state.mode==="draw"||state.mode==="anchor"&&side==="source");
+    layer.classList.toggle("listening",side==="score"&&state.listen&&Boolean(p.audio)&&!state.mode);
     if(state.drag?.side===side)return;
     layer.replaceChildren();
     const match=ref(side,state.bar);
@@ -229,6 +239,8 @@ function start(project) {
   }
   function render() {
     const p=part();
+    $("playback").hidden=!p.audio;
+    $("click-play").setAttribute("aria-pressed",String(state.listen));
     $("part-ok").textContent=isReviewed(p)?"✓ 本谱已审":"本谱 OK";
     $("part-ok").setAttribute("aria-pressed",String(isReviewed(p)));
     $("part-ok").disabled=Boolean(state.submitted);
@@ -281,6 +293,36 @@ function start(project) {
         return box.page===state.pages[side] && a<=x && x<=a+w && b<=y && y<=b+h;
       });
   }
+  function playbackBox(x,y) {
+    const page=state.pages.score;
+    return part().score.boxes.reduce((best,box)=>{
+      const [left,top,width,height]=box.rect;
+      const distance=Math.abs(top+height/2-y);
+      if(box.page!==page||x<left||x>left+width||distance>height/2+.025)return best;
+      if(!best||distance<best.distance)return {box,distance};
+      return best;
+    },null)?.box;
+  }
+  function playFrom(box,x=null) {
+    const audio=part().audio;
+    if(!audio||!box)return;
+    let time=audio.bars[box.start];
+    if(x!==null&&box.start===box.end) {
+      const [left,top,width,height]=box.rect;
+      const segment=audio.points[box.page].reduce((best,point)=>{
+        const [px,py]=point;
+        if(px<left||px>left+width||Math.abs(py-top)>Math.max(.012,height/2))return best;
+        return !best||Math.abs(px-x)<Math.abs(best[0]-x)?point:best;
+      },null);
+      if(segment)time=segment[2];
+    }
+    if(time===undefined){notify("这个位置没有可用的播放时间。");return;}
+    if(player.getAttribute("src")!==audio.src)player.src=audio.src;
+    player.currentTime=time;
+    player.play().catch(error=>{
+      if(error.name!=="AbortError")notify("浏览器无法播放这段音频。");
+    });
+  }
   function edit(issue=null, capture=null) {
     state.draft={issue,capture};
     $("dialog-title").textContent=issue?"编辑意见":"添加意见";
@@ -302,7 +344,15 @@ function start(project) {
     layer.onpointerdown=event=>{
       if(event.button!==0)return;
       const a=coordinate(event,layer);
-      if(!state.mode) {const match=hit(side,...a);if(match)go(match.start);return;}
+      if(!state.mode) {
+        const listen=side==="score"&&state.listen&&Boolean(part().audio);
+        const match=listen?playbackBox(...a):hit(side,...a);
+        if(match) {
+          go(match.start);
+          if(listen)playFrom(match,a[0]);
+        }
+        return;
+      }
       if(state.mode==="anchor"&&side!=="source")return;
       const overlay=selectBox([a[0],a[1],.001,.001],"issue");
       layer.append(overlay);
@@ -457,6 +507,8 @@ function start(project) {
   };
   $("cancel").onclick=()=>$("dialog").close();
   $("new").onclick=()=>edit();
+  $("click-play").onclick=()=>{state.listen=!state.listen;render();};
+  $("play-bar").onclick=()=>playFrom(ref("score",state.bar));
   $("toggle-resolved").onclick=()=>{
     state.showResolved=!state.showResolved;showIssues();
   };
@@ -492,6 +544,9 @@ function start(project) {
   $("smaller").onclick=()=>{state.zoom=Math.max(100,state.zoom-25);go(state.bar);};
   $("larger").onclick=()=>{state.zoom=Math.min(250,state.zoom+25);go(state.bar);};
   $("part").onchange=event=>{
+    player.pause();
+    player.removeAttribute("src");
+    player.load();
     state.part=Number(event.target.value);state.pages={source:0,score:0};
     state.active=state.mode=null;state.showResolved=false;go(1);
   };
