@@ -152,6 +152,9 @@ function start(project) {
     if (last) { marks=last.marks||{}; anchors=last.anchors||{}; reviewed=last.reviewed||{}; }
   } catch {}
   const part = () => project.parts[state.part];
+  const firstMeasure = (p=part()) => p.firstMeasure || 1;
+  const printedBar = index => firstMeasure()+index-1;
+  const barIndex = number => Number(number)-firstMeasure()+1;
   const here = () => marks[part().id] || [];
   const isReviewed = p => reviewed[p.id] === p.scoreSha256;
   const sourceLabel = side => side==="source" ? "原 PDF" : "MuseScore";
@@ -214,7 +217,7 @@ function start(project) {
       if(issue.verified&&!state.showResolved)continue;
       const card=document.createElement("article");
       card.className="card"+(issue.id===state.active?" active":"");
-      const where=issue.measure?"第 "+issue.measure+" 小节":"未标小节";
+      const where=issue.measure?"第 "+printedBar(issue.measure)+" 小节":"未标小节";
       card.append(markerButton(where+" "+(issue.beat||""),()=>locate(issue),"jump"));
       const meta=document.createElement("div");meta.className="small";
       meta.textContent=status(issue)+" · "+sourceLabel(issue.side)+" "+(issue.page+1)+" 页";
@@ -248,8 +251,9 @@ function start(project) {
     project.parts.forEach((item,index)=>{
       $("part").options[index].textContent=(isReviewed(item)?"✓ ":"")+item.name;
     });
-    $("bar").value=state.bar;$("bar").max=p.measureCount;
-    $("total").textContent="/ "+p.measureCount;
+    $("bar").value=printedBar(state.bar);
+    $("bar").min=firstMeasure();$("bar").max=printedBar(p.measureCount);
+    $("total").textContent="/ "+printedBar(p.measureCount);
     $("prev").disabled=state.bar<=1;$("next").disabled=state.bar>=p.measureCount;
     for(const mode of ["anchor","draw"])$(mode).setAttribute("aria-pressed",String(state.mode===mode));
     $("hint").hidden=!state.mode;
@@ -326,8 +330,9 @@ function start(project) {
   function edit(issue=null, capture=null) {
     state.draft={issue,capture};
     $("dialog-title").textContent=issue?"编辑意见":"添加意见";
-    $("mark-bar").max=part().measureCount;
-    $("mark-bar").value=issue?.measure || capture?.measure || (capture ? "" : state.bar);
+    $("mark-bar").min=firstMeasure();$("mark-bar").max=printedBar(part().measureCount);
+    const index=issue?.measure ?? capture?.measure ?? (issue || capture ? null : state.bar);
+    $("mark-bar").value=index===null?"":printedBar(index);
     $("beat").value=issue?.beat||"";
     $("detail").value=issue?.detail||"";
     $("dialog").showModal();
@@ -390,7 +395,7 @@ function start(project) {
         const reviewedSha256=isReviewed(p)?p.scoreSha256:null;
         if(!issues.length&&!Object.keys(map).length&&!reviewedSha256)return [];
         const {id,name,sourceFile,scoreFile,sourceSha256,scoreSha256}=p;
-        return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,anchors:map,reviewedSha256,
+        return [{id,name,sourceFile,scoreFile,sourceSha256,scoreSha256,firstMeasure:firstMeasure(p),anchors:map,reviewedSha256,
                  issues:issues.map(i=>({...i,state:i.verified?"done":i.scoreSha256===scoreSha256?"open":"recheck"}))}];
       })};
   }
@@ -494,7 +499,8 @@ function start(project) {
     const detail=$("detail").value.trim();
     if(!detail)return;
     const {issue,capture}=state.draft;
-    const payload={measure:Number($("mark-bar").value)||null,beat:$("beat").value.trim(),detail};
+    const number=$("mark-bar").value;
+    const payload={measure:number?barIndex(number):null,beat:$("beat").value.trim(),detail};
     if(issue)Object.assign(issue,payload,{verified:null});
     else {
       marks[part().id]??=[];
@@ -539,8 +545,8 @@ function start(project) {
   });
   $("prev").onclick=()=>go(state.bar-1);
   $("next").onclick=()=>go(state.bar+1);
-  $("bar").onchange=event=>go(event.target.value);
-  $("bar").onkeydown=event=>{if(event.key==="Enter"){go(event.target.value);event.target.blur();}};
+  $("bar").onchange=event=>go(barIndex(event.target.value));
+  $("bar").onkeydown=event=>{if(event.key==="Enter"){go(barIndex(event.target.value));event.target.blur();}};
   $("smaller").onclick=()=>{state.zoom=Math.max(100,state.zoom-25);go(state.bar);};
   $("larger").onclick=()=>{state.zoom=Math.min(250,state.zoom+25);go(state.bar);};
   $("part").onchange=event=>{

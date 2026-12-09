@@ -148,6 +148,21 @@ def valid_box(item, pages, measures):
             and 1 <= int(item["start"]) <= int(item["end"]) <= measures
             and 0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1-x+0.00001 and 0 < h <= 1-y+0.00001)
 
+
+def first_measure_number(score):
+    bars = [bar for bar in score.find("Staff").findall("Measure") if bar.find("multiMeasureRest") is None]
+    if not bars:
+        return 1
+    offset = int(bars[0].findtext("noOffset", "0"))
+    if offset <= 0 or any(bar.findtext("irregular") == "1" for bar in bars):
+        return 1
+    if any(int(bar.findtext("noOffset", "0")) for bar in bars[1:]):
+        return 1
+    if any(node.findtext("subtype") == "section" for node in score.findall(".//LayoutBreak")):
+        return 1
+    return offset + 1
+
+
 def first_playback_times(layout):
     times = {}
     for event in layout.findall("events/event"):
@@ -228,7 +243,8 @@ def make(args):
                 raise ReviewError("同一原 PDF 有重复声部名称。请用 manifest 区分名称。")
             part = {"id": part_id, "name": part_name, "sourceFile": row["pdf"].name,
                 "scoreFile": row["score"].name, "sourceSha256": original_hash, "scoreSha256": score_hash,
-                "measureCount": count, "source": {"pages": original, "boxes": given},
+                "measureCount": count, "firstMeasure": first_measure_number(row["native"]),
+                "source": {"pages": original, "boxes": given},
                 "score": {"pages": engraving, "boxes": positions}}
             if args.audio:
                 if not positions:
@@ -258,7 +274,11 @@ def inspect_issues(args):
         reviewed = " · 已审" if p.get("reviewedSha256") == p["scoreSha256"] else ""
         print(f"\n## {p['name']} · {p['scoreFile']} · {p['scoreSha256'][:10]}{reviewed}")
         for issue in p["issues"]:
-            loc = f"第 {issue['measure']} 小节" if issue["measure"] else "小节待定位"
+            measure = issue["measure"]
+            first = p.get("firstMeasure", 1)
+            loc = f"第 {measure + first - 1} 小节" if measure else "小节待定位"
+            if measure and first != 1:
+                loc += f"（该分谱内第 {measure} 小节）"
             page = f"{'原 PDF' if issue['side']=='source' else 'MuseScore'} 第 {issue['page']+1} 页"
             older = "，来自旧稿" if issue.get("scoreSha256") != p["scoreSha256"] else ""
             print(f"- [{issue['id']}] ({issue.get('state','open')}) {loc} {issue.get('beat','')} · {page}{older} · {issue['detail']}")
