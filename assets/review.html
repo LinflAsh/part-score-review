@@ -105,7 +105,7 @@ dialog .save{display:flex;justify-content:flex-end;gap:7px;margin-top:11px}
     <div class="view" id="source-view"><div class="paper" id="source-paper"><img id="source-image" alt="原谱页" draggable="false"><div class="layer" id="source-layer"></div></div></div>
    </section>
    <section class="pane">
-    <div class="pane-head"><h2>MuseScore 谱面</h2><div class="page-nav"><button data-side="score" data-delta="-1" aria-label="工程谱上一页">‹</button><span id="score-label"></span><button data-side="score" data-delta="1" aria-label="工程谱下一页">›</button></div></div>
+    <div class="pane-head"><h2>MuseScore 谱面</h2><div class="page-nav"><button id="open-score" type="button" hidden>在 MuseScore 编辑</button><button data-side="score" data-delta="-1" aria-label="工程谱上一页">‹</button><span id="score-label"></span><button data-side="score" data-delta="1" aria-label="工程谱下一页">›</button></div></div>
     <div class="view" id="score-view"><div class="paper" id="score-paper"><img id="score-image" alt="工程谱面" draggable="false"><div class="layer" id="score-layer"></div></div></div>
    </section>
   </div>
@@ -143,7 +143,7 @@ function start(project) {
   const viewKey="part-score-review:view";
   const sides = ["source","score"];
   const state = {part:0,bar:1,pages:{source:0,score:0},zoom:100,mode:null,
-                 active:null,draft:null,drag:null,showResolved:false,listen:true};
+                 active:null,draft:null,drag:null,showResolved:false,listen:true,playedBar:null};
   const player=$("player");
   const store = "part-score-review:" + project.parts.map(p=>p.id+p.scoreSha256).join(":");
   let marks = {}, anchors = {}, reviewed = {}, timer;
@@ -243,6 +243,7 @@ function start(project) {
   function render() {
     const p=part();
     $("playback").hidden=!p.audio;
+    $("open-score").hidden=handoff?.editable?.[p.id]!==p.scoreSha256;
     $("click-play").setAttribute("aria-pressed",String(state.listen));
     $("part-ok").textContent=isReviewed(p)?"✓ 本谱已审":"本谱 OK";
     $("part-ok").setAttribute("aria-pressed",String(isReviewed(p)));
@@ -322,7 +323,11 @@ function start(project) {
     }
     if(time===undefined){notify("这个位置没有可用的播放时间。");return;}
     if(player.getAttribute("src")!==audio.src)player.src=audio.src;
+    state.playedBar=state.bar;
     player.currentTime=time;
+    resumePlayback();
+  }
+  function resumePlayback() {
     player.play().catch(error=>{
       if(error.name!=="AbortError")notify("浏览器无法播放这段音频。");
     });
@@ -513,6 +518,21 @@ function start(project) {
   };
   $("cancel").onclick=()=>$("dialog").close();
   $("new").onclick=()=>edit();
+  $("open-score").onclick=async()=>{
+    const button=$("open-score"),p=part();
+    button.disabled=true;
+    try {
+      const response=await fetch(handoff.route+"/open-score",{
+        method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({part:p.id,score:p.scoreSha256}),
+      });
+      if(!response.ok)throw new Error();
+    } catch {
+      notify("无法打开 MuseScore。请确认本地审阅正在运行。");
+    } finally {
+      button.disabled=false;
+    }
+  };
   $("click-play").onclick=()=>{state.listen=!state.listen;render();};
   $("play-bar").onclick=()=>playFrom(ref("score",state.bar));
   $("toggle-resolved").onclick=()=>{
@@ -542,6 +562,14 @@ function start(project) {
   };
   document.addEventListener("keydown",event=>{
     if(event.key==="Escape"&&!$("dialog").open){state.mode=null;render();}
+    if(event.code!=="Space"||event.defaultPrevented||event.altKey||event.ctrlKey||
+       event.metaKey||event.shiftKey||state.mode||$("dialog").open||!part().audio||
+       event.target.closest?.("input,textarea,select,button,a,audio,[contenteditable]"))return;
+    event.preventDefault();
+    if(event.repeat)return;
+    if(!player.paused)player.pause();
+    else if(player.getAttribute("src")&&state.playedBar===state.bar&&!player.ended)resumePlayback();
+    else playFrom(ref("score",state.bar));
   });
   $("prev").onclick=()=>go(state.bar-1);
   $("next").onclick=()=>go(state.bar+1);
@@ -553,6 +581,7 @@ function start(project) {
     player.pause();
     player.removeAttribute("src");
     player.load();
+    state.playedBar=null;
     state.part=Number(event.target.value);state.pages={source:0,score:0};
     state.active=state.mode=null;state.showResolved=false;go(1);
   };

@@ -194,6 +194,41 @@ def playback_data(mpos, spos, mp3, pages, boxes):
             "bars": bar_starts, "points": points}
 
 
+def manifest_pairs(path):
+    manifest = Path(path).expanduser().resolve()
+    return [{**row, "pdf": manifest.parent / row["pdf"], "score": manifest.parent / row["score"]}
+            for row in json.loads(manifest.read_text(encoding="utf-8"))["pairs"]]
+
+
+def part_identity(source_hash, name):
+    return sha256(f"{source_hash}\n{name}".encode("utf-8")).hexdigest()
+
+
+def editable_scores(manifest):
+    if not manifest:
+        return {}
+    scores = {}
+    for row in manifest_pairs(manifest):
+        pdf = row["pdf"]
+        score = row["score"].resolve(strict=True)
+        if score.suffix.lower() not in (".mscz", ".mscx") or not score.is_file():
+            raise ReviewError(f"编辑路径须指向本地 MuseScore 工程。{score}")
+        part = part_identity(digest(pdf), row.get("name") or pdf.stem)
+        scores[part] = (digest(score), score)
+    return scores
+
+
+def open_score(path):
+    if sys.platform == "darwin":
+        binary = Path(musescore_path(None)).resolve()
+        app = next((parent for parent in binary.parents if parent.suffix == ".app"), None)
+        command = ["open", "-a", str(app), str(path)] if app else ["open", str(path)]
+        subprocess.run(command, check=True, capture_output=True, timeout=5)
+    else:
+        subprocess.Popen([musescore_path(None), str(path)], stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+
+
 def make(args):
     out = Path(args.output).expanduser().resolve()
     if out.suffix.lower() not in (".html", ".htm"):
@@ -202,10 +237,7 @@ def make(args):
         raise ReviewError("输出文件已存在。请另存新版本，便于找回旧审阅位置。")
     rows = [{"pdf": p, "score": s} for p, s in args.pair]
     if args.manifest:
-        manifest = Path(args.manifest).resolve()
-        for row in json.loads(manifest.read_text(encoding="utf-8"))["pairs"]:
-            rows.append({**row, "pdf": manifest.parent / row["pdf"],
-                         "score": manifest.parent / row["score"]})
+        rows.extend(manifest_pairs(args.manifest))
     if not rows:
         raise ReviewError("请提供至少一组 --pair 原稿.pdf 对应声部.mscz。")
     binary = musescore_path(args.musescore)
@@ -238,7 +270,7 @@ def make(args):
             given = [box for box in row.get("sourceBoxes", []) if valid_box(box, original, count)]
             original_hash, score_hash = digest(row["pdf"]), digest(row["score"])
             part_name = row.get("name") or row["pdf"].stem
-            part_id = sha256(f"{original_hash}\n{part_name}".encode("utf-8")).hexdigest()
+            part_id = part_identity(original_hash, part_name)
             if any(item["id"] == part_id for item in model["parts"]):
                 raise ReviewError("同一原 PDF 有重复声部名称。请用 manifest 区分名称。")
             part = {"id": part_id, "name": part_name, "sourceFile": row["pdf"].name,
@@ -315,7 +347,11 @@ def advance(args):
     session = Path(args.session).resolve(strict=True)
     review_page(args.html)
     output = submission_path(args.output)
-    write_once(session / "next.json", {"html": str(Path(args.html).resolve()), "output": str(output)})
+    change = {"html": str(Path(args.html).resolve()), "output": str(output)}
+    if args.edit_manifest:
+        editable_scores(args.edit_manifest)
+        change["editManifest"] = str(Path(args.edit_manifest).expanduser().resolve())
+    write_once(session / "next.json", change)
     print(f"新版已交给当前审阅页，等待提交：{output}", flush=True)
     return 0
 
@@ -328,6 +364,7 @@ def finish(args):
 def receive(args):
     page = review_page(args.html)
     output = submission_path(args.output)
+    editors = editable_scores(args.edit_manifest)
     session = Path(args.session).resolve() if args.session else None
     if session:
         session.mkdir()
@@ -356,6 +393,7 @@ def receive(args):
             else:
                 latest = json.loads(output.read_text(encoding="utf-8")) if submitted else previous
                 payload = json.dumps({"route": route, "previous": latest, "revision": revision,
+                                      "editable": {part: sha for part, (sha, _) in editors.items()},
                                       "follow": bool(session), "waiting": submitted}, ensure_ascii=False).replace("<", "\\u003c")
                 document = page.replace(HANDOFF_PAYLOAD, HANDOFF_PAYLOAD.replace(">null<", f">{payload}<"), 1).encode("utf-8")
                 content_type = "text/html; charset=utf-8"
@@ -369,8 +407,12 @@ def receive(args):
 
         def do_POST(self):
             nonlocal submitted
-            if self.path != route or self.headers.get("Host") != host or self.headers.get("Origin") != origin:
+            if (self.path not in (route, route + "/open-score") or
+                    self.headers.get("Host") != host or self.headers.get("Origin") != origin):
                 self.send_error(403)
+                return
+            if self.path.endswith("/open-score"):
+                self.open_editor()
                 return
             if submitted or (session and self.headers.get("X-Review-Revision") != str(revision)):
                 self.send_error(409)
@@ -395,6 +437,33 @@ def receive(args):
             self.end_headers()
             print(f"已收到提交：{output}", flush=True)
 
+        def open_editor(self):
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 512 or self.headers.get_content_type() != "application/json":
+                    raise ValueError
+                request = json.loads(self.rfile.read(length))
+                if not isinstance(request, dict) or not isinstance(request.get("part"), str):
+                    raise ValueError
+            except (ValueError, TimeoutError):
+                self.send_error(400)
+                return
+            entry = editors.get(request["part"])
+            if entry is None or request.get("score") != entry[0]:
+                self.send_error(404)
+                return
+            path = entry[1]
+            if not path.is_file() or path.is_symlink():
+                self.send_error(404)
+                return
+            try:
+                open_score(path)
+            except (OSError, ReviewError, subprocess.SubprocessError):
+                self.send_error(500)
+                return
+            self.send_response(204)
+            self.end_headers()
+
     with HTTPServer(("127.0.0.1", 0), ReviewHandler) as server:
         host = f"127.0.0.1:{server.server_port}"
         origin = f"http://{host}"
@@ -409,6 +478,8 @@ def receive(args):
                 next_page = review_page(change["html"])
                 next_output = submission_path(change["output"])
                 previous = json.loads(output.read_text(encoding="utf-8"))
+                if "editManifest" in change:
+                    editors = editable_scores(change["editManifest"])
                 queued.unlink()
                 page, output = next_page, next_output
                 revision += 1
@@ -523,6 +594,7 @@ def main():
     receiver.add_argument("html")
     receiver.add_argument("--output", "-o", required=True)
     receiver.add_argument("--previous", help="自动加载上一轮提交")
+    receiver.add_argument("--edit-manifest", help="允许从网页打开清单中的 MuseScore 工程")
     receiver.add_argument("--session", help="开启持续审阅，用一个新目录交换修订版本")
     receiver.add_argument("--timeout", type=int, default=1800)
     receiver.add_argument("--no-open", action="store_true")
@@ -531,6 +603,7 @@ def main():
     updater.add_argument("session")
     updater.add_argument("html")
     updater.add_argument("--output", "-o", required=True)
+    updater.add_argument("--edit-manifest", help="更新网页里可打开的 MuseScore 工程清单")
     updater.set_defaults(run=advance)
     done = cli.add_parser("finish", help="在当前审阅页显示审阅完成")
     done.add_argument("session")
