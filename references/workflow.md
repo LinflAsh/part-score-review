@@ -39,6 +39,12 @@ python3 part-score-review/scripts/review.py receive "分谱审阅-v1.html" \
 
 如果用户想直接改谱，把生成审阅页所用的清单传给 `receive --edit-manifest review-input.json`。用户点「在 MuseScore 编辑」会打开对应的本地工程，保存由 MuseScore 完成。需要复验网页预览时重新导出。如果修订用到新工程路径，`advance` 同样传入新版清单。
 
+### 在 MuseScore 里对照原谱
+
+macOS 上可以用 `python3 scripts/native_review.py install` 安装「原谱对照」扩展。安装需要 Swift 命令行工具及当前 Python 环境的 PyMuPDF。通过系统窗口选择 PDF 后，本机会保存一份用于对照的副本并按需渲染。首次使用时，在 MuseScore 的插件管理中启用扩展。先打开工程，再从插件菜单打开「原谱对照」。
+
+已有原谱小节坐标时，安装命令可加 `--manifest review-input.json` 预先关联。对其他 PDF，先点 MuseScore 的音符或休止，再在浮窗点「校准小节」并框出原稿对应位置。下次选择已校准的小节时，浮窗会自动翻页并高亮。对应关系按工程名称和小节数保存。
+
 ## 收回标注和复验
 
 用户直接填「第几小节，哪里不对」，也可框出一块谱面，然后点「提交给 AI」。`receive` 仅监听本机，默认每轮最多等待 30 分钟，可用 `--timeout` 调整秒数。使用尚不存在的目录作为 `--session`，让接收进程在同一地址持续运行。Agent 用进度消息给出链接，然后在当前轮次继续等待命令输出。看到「已收到提交」时读取本地记录。每轮只接受一次提交。若对话已经退出，可以在原对话继续，由 Agent 读取已保存的提交。
