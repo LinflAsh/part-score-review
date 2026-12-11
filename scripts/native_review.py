@@ -77,7 +77,7 @@ def new_reference(path, name):
 
 def synopsis(entry):
     return {"file": entry["file"], "pages": entry["pages"], "first": entry["first"],
-            "boxes": entry["boxes"], "anchors": entry["anchors"]}
+            "boxes": entry["boxes"], "anchors": entry["anchors"], "labels": entry.get("labels")}
 
 
 def render_page(entry, number):
@@ -134,6 +134,13 @@ def seed(state, path):
             continue
         entry = new_reference(cache_pdf(row["pdf"], cache), row["pdf"].name)
         entry["first"] = first_measure_number(score)
+        labels = row.get("measureLabels")
+        if labels is not None:
+            if (not isinstance(labels, list) or len(labels) != count or
+                    any(type(label) is not int and not (isinstance(label, str) and 0 < len(label) <= 40)
+                        for label in labels)):
+                raise ValueError("原谱小节号须与工程的小节数一致。")
+            entry["labels"] = labels
         entry["boxes"] = [[box["start"], box["end"], box["page"], *box["rect"]]
                           for box in row.get("sourceBoxes", []) if valid_box(box, range(entry["pages"]), count)]
         catalog[key] = entry

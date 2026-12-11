@@ -168,6 +168,11 @@ ExtensionBlank {
             reference.boxes.find(item => item[0] <= bar && bar <= item[1]) || null
     }
 
+    function barLabel() {
+        const label = reference.labels?.[bar - 1] ?? (reference.first + bar - 1)
+        return typeof label === "number" ? "第 " + label + " 小节" : label
+    }
+
     function showOutline() {
         const match = currentBox()
         outline = preview && match && match[2] === page ? match.slice(3) : null
@@ -268,7 +273,7 @@ ExtensionBlank {
                         !root.scoreCount ? "在 MuseScore 打开一份工程。" :
                         !root.reference ? "选择这份工程的原始 PDF。" :
                         !root.bar ? "在 MuseScore 谱面点选一个音符或休止。" :
-                        "第 " + (root.reference.first + root.bar - 1) + " 小节" +
+                        root.barLabel() +
                         (root.currentBox() ? "" : " · 待校准"))
                 }
                 Button {
