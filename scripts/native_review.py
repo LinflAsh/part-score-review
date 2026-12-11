@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import ctypes
 from hashlib import sha256
 from hmac import compare_digest
@@ -23,7 +22,8 @@ import unicodedata
 
 import fitz
 
-from review import digest, first_measure_number, manifest_pairs, native, valid_box
+from native_lines import aligned_row, artwork_hash, line_ranges, measure_boxes, page_image, snapshot
+from review import ReviewError, digest, first_measure_number, manifest_pairs, musescore_path, native, open_score, valid_box
 
 
 EXTENSION = Path(__file__).resolve().parents[1] / "assets" / "musescore-reference"
@@ -77,19 +77,21 @@ def new_reference(path, name):
 
 def synopsis(entry):
     return {"file": entry["file"], "pages": entry["pages"], "first": entry["first"],
-            "boxes": entry["boxes"], "anchors": entry["anchors"], "labels": entry.get("labels")}
+            "boxes": entry["boxes"], "anchors": entry["anchors"], "labels": entry.get("labels"),
+            "lines": line_ranges(entry), "editable": bool(entry.get("score")),
+            "version": entry.get("version"), "approved": approved(entry)}
+
+
+def approved(entry):
+    version = entry.get("version")
+    return bool(version and entry.get("approved") == version)
 
 
 def render_page(entry, number):
     if type(number) is not int or not 0 <= number < entry["pages"]:
         raise ValueError("PDF 页码超出范围。")
     with pdf_document(entry["pdf"]) as doc:
-        page = doc[number]
-        ratio = page.rect.height / page.rect.width
-        scale = min(3, 1800 / max(page.rect.width, page.rect.height))
-        pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
-        data = base64.b64encode(pixmap.tobytes("png")).decode("ascii")
-    return {"ratio": ratio, "image": "data:image/png;base64," + data}
+        return page_image(doc[number])
 
 
 def cache_pdf(path, cache):
@@ -122,17 +124,23 @@ def pick_pdf(picker, cache):
         path.unlink(missing_ok=True)
 
 
-def seed(state, path):
+def seed(state, path, binary=None):
     cache = state.parent / "pdfs"
     cache.mkdir(exist_ok=True, parents=True)
     catalog = read_json(state, {})
-    for row in manifest_pairs(path):
+    pairs = manifest_pairs(path)
+    batch = str(path.resolve())
+    paths = {str(row["score"].resolve()) for row in pairs}
+    for row in pairs:
         score = native(row["score"])
         count = sum(bar.find("multiMeasureRest") is None for bar in score.find("Staff").findall("Measure"))
-        key = identity(row["score"].stem, count)
-        if key in catalog and "file" in catalog[key]:
-            continue
-        entry = new_reference(cache_pdf(row["pdf"], cache), row["pdf"].name)
+        score_name = row["score"].stem
+        key = identity(score_name, count)
+        previous = catalog.get(key, {})
+        source = cache_pdf(row["pdf"], cache)
+        entry = new_reference(source, row["pdf"].name)
+        if previous.get("pdf") == str(source):
+            entry["anchors"] = previous.get("anchors", {})
         entry["first"] = first_measure_number(score)
         labels = row.get("measureLabels")
         if labels is not None:
@@ -143,16 +151,32 @@ def seed(state, path):
             entry["labels"] = labels
         entry["boxes"] = [[box["start"], box["end"], box["page"], *box["rect"]]
                           for box in row.get("sourceBoxes", []) if valid_box(box, range(entry["pages"]), count)]
+        entry.update(name=score_name, count=count, label=row.get("name") or score_name,
+                     score=str(row["score"].resolve()), batch=batch)
+        if binary:
+            stamp = digest(row["score"])
+            if previous.get("scoreStamp") == stamp and previous.get("version"):
+                entry.update(scoreBoxes=previous["scoreBoxes"], version=previous["version"])
+            else:
+                entry["scoreBoxes"], entry["version"] = snapshot(row["score"], state.parent / "engraved" / key, binary)
+            entry["scoreStamp"] = stamp
+            if previous.get("pdf") == str(source) and previous.get("version") == entry["version"]:
+                entry["approved"] = previous.get("approved")
         catalog[key] = entry
+    for key in tuple(catalog):
+        if catalog[key].get("batch") == batch and catalog[key].get("score") not in paths:
+            catalog[key].pop("batch")
     write_json(state, catalog)
 
 
 def serve(config, state, activated, picker):
     authorization = ("Bearer " + config["token"]).encode()
     address = ("127.0.0.1", config["port"])
-    catalog = read_json(state, {})
     cache = state.parent / "pdfs"
     cache.mkdir(exist_ok=True, parents=True)
+    captures = state.parent / "captures"
+    captures.mkdir(exist_ok=True)
+    pending_captures = {}
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -178,42 +202,96 @@ def serve(config, state, activated, picker):
                 return
             try:
                 size = int(self.headers.get("Content-Length", "0"))
-                if not 0 < size <= 16000 or self.headers.get_content_type() != "application/json":
+                if not 0 < size <= 4 * 1024 * 1024 or self.headers.get_content_type() != "application/json":
                     raise ValueError("请求内容无效。")
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError("请求内容无效。")
                 result = self.handle_request(data)
                 self.reply(200, result)
-            except (ValueError, TypeError, KeyError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+            except (ValueError, TypeError, KeyError, OSError, RuntimeError, ReviewError, subprocess.SubprocessError) as error:
                 self.reply(400, {"error": str(error)})
 
         def handle_request(self, data):
             count = data["count"]
             key = identity(data["name"], count)
+            catalog = read_json(state, {})
             entry = catalog.get(key)
+            target = state.parent / "engraved" / key
+
+            def result():
+                current = synopsis(entry)
+                members = ([other for other in catalog.values() if other.get("batch") == entry["batch"]]
+                           if entry.get("batch") else [entry])
+                current["parts"] = [
+                    {"name": item.get("name", data["name"]), "count": item.get("count", count),
+                     "label": item.get("label", data["name"]), "approved": approved(item)}
+                    for item in members
+                ]
+                return current
+
             if self.path == "/pick":
                 selection = pick_pdf(picker, cache)
                 if selection is None:
                     return {"cancelled": True}
                 path, name = selection
                 if entry is None or entry["pdf"] != str(path):
-                    entry = new_reference(path, name)
+                    preserved = {k: entry[k] for k in ("name", "count", "label", "score", "batch",
+                                 "scoreStamp", "scoreBoxes", "version") if entry and k in entry}
+                    entry = {**new_reference(path, name), **preserved}
                     catalog[key] = entry
                     write_json(state, catalog)
                 elif entry["file"] != name:
                     entry["file"] = name
                     write_json(state, catalog)
-                return synopsis(entry)
+                return result()
             if self.path == "/reference":
                 if (entry is None or "file" not in entry or not Path(entry["pdf"]).is_file() or
                         entry["stamp"] != fingerprint(entry["pdf"])):
                     return {}
-                return synopsis(entry)
+                return result()
             if entry is None or entry["stamp"] != fingerprint(entry["pdf"]):
                 raise ValueError("PDF 已移动或修改，请重新选择。")
             if self.path == "/page":
                 return render_page(entry, data["page"])
+            if self.path == "/line":
+                return aligned_row(entry, target, data["line"], catalog.values())
+            if self.path == "/open":
+                if not entry.get("score"):
+                    raise ValueError("这份谱还没有关联工程路径。")
+                open_score(Path(entry["score"]))
+                return {}
+            if self.path == "/capture-path":
+                previous = pending_captures.get(key)
+                if previous:
+                    (captures / (previous + ".pdf")).unlink(missing_ok=True)
+                ticket = secrets.token_urlsafe(20)
+                pending_captures[key] = ticket
+                return {"ticket": ticket, "file": str(captures / (ticket + ".pdf"))}
+            if self.path == "/capture":
+                ticket = pending_captures.pop(key, None)
+                if not ticket or data.get("ticket") != ticket:
+                    raise ValueError("导出请求已过期，请再试一次。")
+                path = captures / (ticket + ".pdf")
+                try:
+                    with pdf_document(path) as pdf:
+                        boxes = measure_boxes(data["boxes"], len(pdf), count)
+                    version = artwork_hash(path)
+                    target.mkdir(parents=True, exist_ok=True)
+                    path.replace(target / (version + ".pdf"))
+                    if version != entry.get("version"):
+                        entry.pop("scoreStamp", None)
+                    entry.update(scoreBoxes=boxes, version=version)
+                    write_json(state, catalog)
+                    return result()
+                finally:
+                    path.unlink(missing_ok=True)
+            if self.path == "/review":
+                if not entry.get("version") or not isinstance(data.get("passed"), bool):
+                    raise ValueError("请先载入工程谱面，再记录审阅结果。")
+                entry["approved"] = entry["version"] if data["passed"] else None
+                write_json(state, catalog)
+                return result()
             if self.path == "/anchor":
                 bar, page, rect = data["bar"], data["page"], data["rect"]
                 if type(bar) is not int or type(page) is not int or not isinstance(rect, list):
@@ -223,7 +301,7 @@ def serve(config, state, activated, picker):
                     raise ValueError("请在原谱页内框选小节。")
                 entry["anchors"][str(bar)] = [bar, bar, page, *rect]
                 write_json(state, catalog)
-                return synopsis(entry)
+                return result()
             raise ValueError("未知操作。")
 
     with HTTPServer(address, Handler, bind_and_activate=not activated) as server:
@@ -250,7 +328,7 @@ def activation_socket():
     return socket.socket(fileno=number)
 
 
-def install(manifest):
+def install(manifest, musescore=None):
     if sys.platform != "darwin":
         raise SystemExit("当前安装器支持 macOS。")
     extension = ROOT / "extensions" / PLUGIN
@@ -259,7 +337,7 @@ def install(manifest):
     local.mkdir(parents=True, exist_ok=True)
     picker = local / "pick-pdf"
     subprocess.run(["xcrun", "swiftc", str(EXTENSION / "PDFPicker.swift"), "-o", str(picker)], check=True)
-    for filename in ("native_review.py", "review.py"):
+    for filename in ("native_review.py", "native_lines.py", "review.py"):
         shutil.copyfile(Path(__file__).with_name(filename), local / filename)
     config = read_json(settings, None)
     if config is None:
@@ -268,7 +346,7 @@ def install(manifest):
             config = {"port": free.getsockname()[1], "token": secrets.token_urlsafe(32)}
         write_json(settings, config)
     if manifest:
-        seed(state, manifest)
+        seed(state, manifest, musescore_path(musescore))
     shutil.copytree(EXTENSION, extension, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.swift"))
     connection = extension / "Connection.js"
     connection.write_text(
@@ -298,6 +376,12 @@ def main():
     sub = cli.add_subparsers(dest="command", required=True)
     setup = sub.add_parser("install")
     setup.add_argument("--manifest", type=Path)
+    setup.add_argument("--musescore")
+    prepare = sub.add_parser("prepare")
+    prepare.add_argument("--manifest", required=True, type=Path)
+    prepare.add_argument("--musescore")
+    status = sub.add_parser("status")
+    status.add_argument("--manifest", required=True, type=Path)
     server = sub.add_parser("serve")
     server.add_argument("--config", required=True, type=Path)
     server.add_argument("--state", required=True, type=Path)
@@ -305,7 +389,14 @@ def main():
     server.add_argument("--socket", action="store_true")
     args = cli.parse_args()
     if args.command == "install":
-        install(args.manifest)
+        install(args.manifest, args.musescore)
+    elif args.command == "prepare":
+        seed(ROOT / PLUGIN / "references.json", args.manifest, musescore_path(args.musescore))
+    elif args.command == "status":
+        catalog = read_json(ROOT / PLUGIN / "references.json", {})
+        for part in catalog.values():
+            if part.get("batch") == str(args.manifest.resolve()):
+                print(("已通过" if approved(part) else "待审") + "\t" + part["label"])
     else:
         serve(read_json(args.config, None), args.state, args.socket, args.picker)
 
