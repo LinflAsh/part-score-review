@@ -2,7 +2,7 @@
   "uri": "musescore://extensions/part-score-reference",
   "type": "form",
   "title": "原谱对照",
-  "description": "打开原始 PDF，在编辑 MuseScore 工程时对照小节。",
+  "description": "拖选小节，跨行对照原谱和工程谱面。悬停同步定位，按段校对。",
   "modal": false,
   "apiversion": 2,
   "actions": [{"path": "Reference.qml"}]

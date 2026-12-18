@@ -22,7 +22,7 @@ import unicodedata
 
 import fitz
 
-from native_lines import aligned_row, artwork_hash, line_ranges, measure_boxes, page_image, snapshot
+from native_lines import aligned_row, artwork_hash, line_ranges, measure_boxes, page_image, snapshot, source_boxes
 from review import ReviewError, digest, first_measure_number, manifest_pairs, musescore_path, native, open_score, valid_box
 
 
@@ -77,7 +77,7 @@ def new_reference(path, name):
 
 def synopsis(entry):
     return {"file": entry["file"], "pages": entry["pages"], "first": entry["first"],
-            "boxes": entry["boxes"], "anchors": entry["anchors"], "labels": entry.get("labels"),
+            "boxes": source_boxes(entry), "anchors": entry["anchors"], "labels": entry.get("labels"),
             "lines": line_ranges(entry), "editable": bool(entry.get("score")),
             "version": entry.get("version"), "approved": approved(entry)}
 
@@ -177,6 +177,7 @@ def serve(config, state, activated, picker):
     captures = state.parent / "captures"
     captures.mkdir(exist_ok=True)
     pending_captures = {}
+    verified = {}
 
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
@@ -267,6 +268,7 @@ def serve(config, state, activated, picker):
                     (captures / (previous + ".pdf")).unlink(missing_ok=True)
                 ticket = secrets.token_urlsafe(20)
                 pending_captures[key] = ticket
+                verified.pop(key, None)
                 return {"ticket": ticket, "file": str(captures / (ticket + ".pdf"))}
             if self.path == "/capture":
                 ticket = pending_captures.pop(key, None)
@@ -283,12 +285,17 @@ def serve(config, state, activated, picker):
                         entry.pop("scoreStamp", None)
                     entry.update(scoreBoxes=boxes, version=version)
                     write_json(state, catalog)
+                    verified[key] = (ticket, version, entry["pdf"])
                     return result()
                 finally:
                     path.unlink(missing_ok=True)
             if self.path == "/review":
                 if not entry.get("version") or not isinstance(data.get("passed"), bool):
                     raise ValueError("请先载入工程谱面，再记录审阅结果。")
+                if data.get("version") != entry["version"]:
+                    raise ValueError("谱面已变更，请更新谱面后再确认。")
+                if data["passed"] and verified.pop(key, None) != (data.get("ticket"), data["version"], entry["pdf"]):
+                    raise ValueError("请打开对应工程，更新谱面后再确认。")
                 entry["approved"] = entry["version"] if data["passed"] else None
                 write_json(state, catalog)
                 return result()
@@ -299,7 +306,12 @@ def serve(config, state, activated, picker):
                 if not valid_box({"start": bar, "end": bar, "page": page, "rect": rect},
                                  range(entry["pages"]), count):
                     raise ValueError("请在原谱页内框选小节。")
+                # One physical multi-measure rest has a single calibration.
+                first, last = next(((a, b) for a, b, *_ in entry["boxes"] if a <= bar <= b), (bar, bar))
+                entry["anchors"] = {k: v for k, v in entry["anchors"].items() if not first <= int(k) <= last}
                 entry["anchors"][str(bar)] = [bar, bar, page, *rect]
+                verified.pop(key, None)
+                entry.pop("approved", None)
                 write_json(state, catalog)
                 return result()
             raise ValueError("未知操作。")

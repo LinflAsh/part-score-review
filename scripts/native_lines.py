@@ -72,7 +72,8 @@ def systems(boxes):
     """Start each line when the measure sequence wraps back to the left."""
     lines = []
     for box in sorted(boxes, key=lambda item: item[0]):
-        if not lines or box[2] != lines[-1][-1][2] or box[3] <= lines[-1][-1][3] + .001:
+        if (not lines or box[2] != lines[-1][-1][2] or box[0] != lines[-1][-1][1] + 1
+                or box[3] <= lines[-1][-1][3] + .001):
             lines.append([])
         lines[-1].append(box)
     return lines
@@ -84,11 +85,32 @@ def line_ranges(entry):
     return [[row[0][0], row[-1][1]] for row in original_systems(entry)]
 
 
+def source_boxes(entry):
+    """A calibration replaces the printed box, including a shared multi-rest."""
+    boxes = {b[0]: b for b in entry.get("boxes", [])}
+    for anchor in entry.get("anchors", {}).values():
+        start, end = next(((a, b) for a, b, *_ in boxes.values() if a <= anchor[0] <= b),
+                          (anchor[0], anchor[1]))
+        boxes[start] = [start, end, *anchor[2:]]
+    return sorted(boxes.values())
+
+
 def original_systems(entry):
-    return systems(entry.get("boxes") or entry.get("anchors", {}).values())
+    return systems(source_boxes(entry))
 
 
-def crop(document, boxes, nearby=(), padding=(17, 20)):
+def quiet_edge(page, x0, x1, low, high, preferred):
+    """Favour whitespace near the desired boundary on dense vector scores."""
+    marks = [(a, b) for _, (left, a, right, b) in page.get_bboxlog()
+             if right > x0 and left < x1 and b >= low and a <= high and b - a < 48]
+    if not marks or high - low < 1:
+        return preferred
+    def cost(y):
+        return sum(a - .4 <= y <= b + .4 for a, b in marks), abs(y - preferred)
+    return min(range(int(low) + 1, int(high) + 1), key=cost)
+
+
+def crop(document, boxes, nearby=(), padding=(26, 25), overlap=8, engraved=False):
     page = document[boxes[0][2]]
     width, height = page.rect.width, page.rect.height
     x0 = max(0, min(b[3] for b in boxes) * width - 8)
@@ -98,13 +120,20 @@ def crop(document, boxes, nearby=(), padding=(17, 20)):
     y0 = max(0, top * height - padding[0])
     y1 = min(height, bottom * height + padding[1])
     for b in nearby:
-        if b[2] != boxes[0][2] or b[0] > boxes[-1][1] or b[1] < boxes[0][0]:
+        if b[2] != boxes[0][2]:
             continue
         if b[4] + b[6] <= top:
-            y0 = max(y0, (top + b[4] + b[6]) * height / 2)
+            y0 = max(y0, (top + b[4] + b[6]) * height / 2 - overlap)
         if b[4] >= bottom:
-            y1 = min(y1, (bottom + b[4]) * height / 2)
+            y1 = min(y1, (bottom + b[4]) * height / 2 + overlap)
+    if engraved:
+        # Search only within the padding. Never move inside a measure box.
+        y0 = quiet_edge(page, x0, x1, y0, max(y0, top * height - 14),
+                        max(y0, top * height - 22))
+        y1 = quiet_edge(page, x0, x1, min(y1, bottom * height + 14), y1,
+                        min(y1, bottom * height + 19))
     result = page_image(page, (x0, y0, x1, y1))
+    result["page"] = boxes[0][2]
     result["span"] = (x1 - x0) / width
     result["boxes"] = [[a, b, (x*width-x0)/(x1-x0), (y*height-y0)/(y1-y0),
                         w*width/(x1-x0), h*height/(y1-y0)] for a,b,_,x,y,w,h in boxes]
@@ -119,9 +148,9 @@ def aligned_row(entry, directory, index, siblings=()):
     start, end = source[0][0], source[-1][1]
     matching = [[b for b in line if b[0] <= end and b[1] >= start]
                 for line in systems(entry["scoreBoxes"])]
-    nearby = [box for sibling in siblings if sibling is not entry and sibling.get("pdf") == entry["pdf"]
-              for box in sibling.get("boxes", [])]
+    nearby = [box for sibling in siblings if sibling.get("pdf") == entry["pdf"]
+              for box in source_boxes(sibling)]
     with (fitz.open(entry["pdf"]) as original,
           fitz.open(directory / (entry["version"] + ".pdf")) as score):
-        return {"source": crop(original, source, nearby, padding=(24, 29)),
-                "score": [crop(score, line) for line in matching if line]}
+        return {"source": crop(original, source, nearby, padding=(19, 22), overlap=7),
+                "score": [crop(score, line, entry["scoreBoxes"], engraved=True) for line in matching if line]}
